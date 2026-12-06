@@ -71,7 +71,7 @@ Update this table after every sync.
 | 2026-11-27 | `94fc09c62d` (fork base; the local line has newer upstream merges) | `135dff3887` (kept) | `aaafe7ed42` | merged published `nvidia-dlss-physx` (0.10.3) into the local line, see log |
 | 2026-12-05 | `5ba7e0ac41` | `135dff3887` (kept; NVIDIA still `49a825dc52`, not taken) | `aaafe7ed42` (no change) | `993242a8e1` (on `dev`) |
 | 2026-12-06 | `5ba7e0ac41` (no change) | `135dff3887` (kept; NVIDIA still `49a825dc52`, not taken) | `038f5948c6` (PhysXSkyAtmosphere3D sky with clouds, PXTGI full-float histories, Flow point emitters, Android arm64, area and sleep fixes); adapted to this fork: `PS3DE::BODY_MODE_KINEMATIC`, `Color::operator[]` instead of `components`, `node_3d_editor_viewport.h` include | on `dev`, see log |
-| 2026-12-06 | `5ba7e0ac41` (same as `dev`) | `135dff3887` (kept) | `038f5948c6` (same as `dev`) | `fef6d764e4` (merge of `diginaat/dev`; `[exposed ...]` tag re-applied on the reverted text-scene code, `version.py` `rc.reginleif`) |
+| 2026-12-06 | `5ba7e0ac41` (same as `dev`) | `135dff3887` (kept) | `038f5948c6` (same as `dev`) | `94bb646828` (merge of `diginaat/dev`; `[exposed ...]` tag re-applied on the reverted text-scene code, `version.py` `rc.reginleif`) |
 
 ### History layout
 
