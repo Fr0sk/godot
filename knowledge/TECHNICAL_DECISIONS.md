@@ -525,6 +525,10 @@ surface cache) is a separate, cheaper candidate for the CPU fallback path
 ## D028 — The GPU path writes its own instance buffer (binding 47)
 
 2026-11-10, Phase 2.3/2.4.
+Superseded in part on 2026-11-27 by OD10 (docs/optimization/DECISIONS.md):
+the specialization bit and `SCENE_INSTANCE(field)` stay, but binding 47 is
+now the instance table and the shader builds the instance data from it,
+the members and buckets (49, 50) and the view flags (51).
 Problem: D027 planned to keep the scene shader as it is, with the compute
 pass writing the 176-byte instance data where the shader already reads it
 (set 1, binding 2). That buffer is a dynamic persistent buffer, mapped by
@@ -901,3 +905,25 @@ editor, and the next open shows no warning. The dialog gets its width at
 construction (`set_min_size`); with the width only passed to
 `popup_centered()`, its first popup was about 600 px tall with empty space.
 The several-projects path builds but was not clicked through.
+
+## D041 — Cluster LOD is off by default
+
+2026-11-27, at the maintainer's request. `rendering/geometry/cluster_lod/enabled`
+now defaults to false (D035 had it on). Meshes with cluster data draw their
+normal index buffers, in camera and shadow passes, until a project turns
+it on. `cluster_lod/occlusion_enabled`, `cluster_lod/shadows` and
+`cluster_lod/streaming/enabled` keep their defaults; they take effect only
+with `cluster_lod/enabled`. Projects that saved a value keep it. The
+large-world test project sets it to true, so the suite still covers CLOD.
+
+## D042 — Variable rate shading is off by default
+
+2026-11-27, at the maintainer's request. `rendering/vrs/mode` defaults to
+Disabled (0) again, as upstream; it was Adaptive (3) since G2
+(2026-11-24). Adaptive VRS stays available per project and per viewport.
+Measured the same day (`light_bench`, 1080p, RTX 5070): on Vulkan the
+adaptive pass about paid for itself (0 lights 0.243 ms with it, 0.238
+without); on D3D12 it cost 0.205 ms and the opaque pass took the same
+time with it as without, so the rate image did not lower the shading
+there.
+

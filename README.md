@@ -16,7 +16,7 @@ CC BY-NC).</sub>
 </p>
 
 This is a fork of [Godot Engine](https://github.com/godotengine/godot) (`master`,
-4.8-beta) that combines three things in one source tree:
+4.8-rc) that combines three things in one source tree:
 
 | Part | Source | What it adds |
 | --- | --- | --- |
@@ -91,6 +91,8 @@ Prebuilt Windows editors and export templates (standard and .NET) are on the
 Each release names the Godot version it's based on and this build's own
 version: `godot4.8-beta-diginaat-physx-v0.10.3` is build 0.10.3, on Godot
 4.8-beta. Releases before 0.9.0 are tagged `...-nvidia-rt-dlss-physx-v...`.
+The Godot base moves with `master` (4.8-beta up to 0.10.3, 4.8-rc after
+it), so the tag's status segment follows upstream.
 
 > [!IMPORTANT]
 > **The downloads work out of the box. You only need the NVIDIA Streamline SDK
@@ -353,9 +355,9 @@ won't run them.
 
 ### Changes in this fork
 
-- Merged with Godot `master` (currently `b47a795aa5`, 4.8-beta), with every
+- Merged with Godot `master` (currently `5ba7e0ac41`, 4.8-rc), with every
   conflict resolved by hand (both sides kept). The PhysX module is at
-  `92da57bda8`. The NVIDIA path tracer and DLSS code stays at NVIDIA's
+  `038f5948c6`. The NVIDIA path tracer and DLSS code stays at NVIDIA's
   `135dff3887`; NVIDIA's November 2026 rewrite of that branch is not merged
   yet. The current state of each source is in the sync log in
   [`CUSTOM_BUILD.md`](CUSTOM_BUILD.md).

@@ -175,11 +175,17 @@ private:
 		uint64_t max_size = 0;
 		BitField<RDD::BufferUsageBits> usage_bits = {};
 		bool used = false;
+		// Blocks claimed this frame, and the most any frame claimed in each of
+		// the last STAGING_TRIM_WINDOWS windows of 60 frames (_trim_staging_blocks()).
+		static constexpr uint32_t STAGING_TRIM_WINDOWS = 5;
+		uint32_t frame_claims = 0;
+		uint32_t peak_claims[STAGING_TRIM_WINDOWS] = {};
 	};
 
 	Error _staging_buffer_allocate(StagingBuffers &p_staging_buffers, uint32_t p_amount, uint32_t p_required_align, uint32_t &r_alloc_offset, uint32_t &r_alloc_size, StagingRequiredAction &r_required_action, bool p_can_segment = true);
 	void _staging_buffer_execute_required_action(StagingBuffers &p_staging_buffers, StagingRequiredAction p_required_action);
 	Error _insert_staging_block(StagingBuffers &p_staging_buffers);
+	void _trim_staging_blocks(StagingBuffers &p_staging_buffers);
 
 	StagingBuffers upload_staging_buffers;
 	StagingBuffers download_staging_buffers;
@@ -1614,6 +1620,10 @@ public:
 
 	void draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances = 1, uint32_t p_procedural_vertices = 0);
 	void draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
+	// Draws the first N records at p_offset; the GPU reads N from p_count_buffer
+	// at p_count_offset and clamps it to p_max_draw_count. Needs
+	// SUPPORTS_DRAW_INDIRECT_COUNT.
+	void draw_list_draw_indirect_count(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, RID p_count_buffer, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride);
 
 	void draw_list_set_viewport(DrawListID p_list, const Rect2i &p_rect);
 	void draw_list_enable_scissor(DrawListID p_list, const Rect2 &p_rect);
@@ -1764,6 +1774,10 @@ private:
 		uint64_t operations_submitted = 0;
 		uint64_t operations_counter = 0;
 		BinaryMutex operations_mutex;
+		// _trim_transfer_workers(): operations_counter at the last check, and
+		// how many checks in a row saw no new operation.
+		uint64_t trim_operations = 0;
+		uint32_t trim_idle_checks = 0;
 	};
 
 	TightLocalVector<TransferWorker *> transfer_worker_pool;
@@ -1782,8 +1796,10 @@ private:
 	void _submit_transfer_worker(TransferWorker *p_transfer_worker, VectorView<RDD::SemaphoreID> p_signal_semaphores = VectorView<RDD::SemaphoreID>());
 	void _wait_for_transfer_worker(TransferWorker *p_transfer_worker);
 	void _flush_barriers_for_transfer_worker(TransferWorker *p_transfer_worker);
+	void _trim_transfer_workers();
 	void _check_transfer_worker_operation(uint32_t p_transfer_worker_index, uint64_t p_transfer_worker_operation);
 	void _check_transfer_worker_buffer(Buffer *p_buffer);
+	void _draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, RID p_count_buffer, uint32_t p_count_offset, uint32_t p_draw_count, uint32_t p_stride);
 	void _check_transfer_worker_texture(Texture *p_texture);
 	void _check_transfer_worker_vertex_array(VertexArray *p_vertex_array);
 	void _check_transfer_worker_index_array(IndexArray *p_index_array);

@@ -1061,6 +1061,49 @@ Error RenderingDevice::_insert_staging_block(StagingBuffers &p_staging_buffers) 
 	return OK;
 }
 
+// Gives back blocks after a burst of uploads (a large scene loading grows the
+// ring up to max_size_mb, and the ring hands every block out in turn, so
+// none ever looks idle). Every 60 frames: when the ring holds more than
+// twice what the busiest of the last 300 frames needed for every frame in
+// flight, blocks no frame in flight can still read are freed down to that.
+void RenderingDevice::_trim_staging_blocks(StagingBuffers &p_staging_buffers) {
+	constexpr uint32_t WINDOWS = StagingBuffers::STAGING_TRIM_WINDOWS;
+	const uint32_t window = (frames_drawn / 60) % WINDOWS;
+	p_staging_buffers.peak_claims[window] = MAX(p_staging_buffers.peak_claims[window], p_staging_buffers.frame_claims);
+	p_staging_buffers.frame_claims = 0;
+	if (frames_drawn % 60 != 59) {
+		return;
+	}
+	uint32_t peak = 0;
+	for (uint32_t i = 0; i < WINDOWS; i++) {
+		peak = MAX(peak, p_staging_buffers.peak_claims[i]);
+	}
+	// The next window starts over.
+	p_staging_buffers.peak_claims[(window + 1) % WINDOWS] = 0;
+	const uint32_t needed = (peak + 1) * frames.size();
+	if (frames_drawn < 60 * WINDOWS || uint32_t(p_staging_buffers.blocks.size()) <= needed * 2) {
+		return;
+	}
+	Vector<StagingBufferBlock> kept;
+	int current = 0;
+	uint32_t removable = p_staging_buffers.blocks.size() - needed;
+	for (int i = 0; i < p_staging_buffers.blocks.size(); i++) {
+		const StagingBufferBlock &block = p_staging_buffers.blocks[i];
+		if (i != p_staging_buffers.current && removable > 0 && block.frame_used + frames.size() <= frames_drawn) {
+			driver->buffer_unmap(block.driver_id);
+			driver->buffer_free(block.driver_id);
+			removable--;
+			continue;
+		}
+		if (i == p_staging_buffers.current) {
+			current = kept.size();
+		}
+		kept.push_back(block);
+	}
+	p_staging_buffers.blocks = kept;
+	p_staging_buffers.current = current;
+}
+
 Error RenderingDevice::_staging_buffer_allocate(StagingBuffers &p_staging_buffers, uint32_t p_amount, uint32_t p_required_align, uint32_t &r_alloc_offset, uint32_t &r_alloc_size, StagingRequiredAction &r_required_action, bool p_can_segment) {
 	// Determine a block to use.
 
@@ -1109,6 +1152,7 @@ Error RenderingDevice::_staging_buffer_allocate(StagingBuffers &p_staging_buffer
 						RETURN_IF_ERROR(_insert_staging_block(p_staging_buffers));
 						// Claim for this frame.
 						p_staging_buffers.blocks.write[p_staging_buffers.current].frame_used = frames_drawn;
+						p_staging_buffers.frame_claims++;
 					} else {
 						// Ok, worst case scenario, all the staging buffers belong to this frame
 						// and this frame is not even done.
@@ -1126,6 +1170,7 @@ Error RenderingDevice::_staging_buffer_allocate(StagingBuffers &p_staging_buffer
 		} else if (p_staging_buffers.blocks[p_staging_buffers.current].frame_used <= frames_drawn - frames.size()) {
 			// This is an old block, which was already processed, let's reuse.
 			p_staging_buffers.blocks.write[p_staging_buffers.current].frame_used = frames_drawn;
+			p_staging_buffers.frame_claims++;
 			p_staging_buffers.blocks.write[p_staging_buffers.current].fill_amount = 0;
 		} else {
 			// This block may still be in use, let's not touch it unless we have to, so.. can we create a new one?
@@ -1134,6 +1179,7 @@ Error RenderingDevice::_staging_buffer_allocate(StagingBuffers &p_staging_buffer
 				RETURN_IF_ERROR(_insert_staging_block(p_staging_buffers));
 				// Claim for this frame.
 				p_staging_buffers.blocks.write[p_staging_buffers.current].frame_used = frames_drawn;
+				p_staging_buffers.frame_claims++;
 			} else {
 				// Oops, we are out of room and we can't create more.
 				// Let's flush older frames.
@@ -6412,6 +6458,16 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 }
 
 void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	_draw_list_draw_indirect(p_list, p_use_indices, p_buffer, p_offset, RID(), 0, p_draw_count, p_stride);
+}
+
+void RenderingDevice::draw_list_draw_indirect_count(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, RID p_count_buffer, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	ERR_FAIL_COND_MSG(!has_feature(SUPPORTS_DRAW_INDIRECT_COUNT), "Draws with a GPU-written count are not supported by this device. Check SUPPORTS_DRAW_INDIRECT_COUNT.");
+	ERR_FAIL_COND(p_count_buffer.is_null());
+	_draw_list_draw_indirect(p_list, p_use_indices, p_buffer, p_offset, p_count_buffer, p_count_offset, p_max_draw_count, p_stride);
+}
+
+void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, RID p_count_buffer, uint32_t p_count_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND(!draw_list.active);
@@ -6420,6 +6476,19 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 	ERR_FAIL_NULL(buffer);
 
 	ERR_FAIL_COND_MSG(!buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Buffer provided was not created to do indirect dispatch.");
+
+	// With a count buffer, the GPU reads the draw count from it and
+	// p_draw_count is only the upper bound.
+	Buffer *count_buffer = nullptr;
+	if (p_count_buffer.is_valid()) {
+		count_buffer = storage_buffer_owner.get_or_null(p_count_buffer);
+		ERR_FAIL_NULL(count_buffer);
+		ERR_FAIL_COND_MSG(!count_buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Count buffer provided was not created to do indirect dispatch.");
+		ERR_FAIL_COND_MSG(p_count_offset % 4 != 0 || uint64_t(p_count_offset) + 4 > count_buffer->size, "Count offset must be a multiple of 4 inside the count buffer.");
+		if (p_draw_count == 0) {
+			return;
+		}
+	}
 
 #ifdef DEBUG_ENABLED
 	ERR_FAIL_COND_MSG(!draw_list.validation.pipeline_active,
@@ -6504,17 +6573,33 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 
 		ERR_FAIL_COND_MSG(p_offset + 20 > buffer->size, "Offset provided (+20) is past the end of buffer.");
 
-		draw_graph.add_draw_list_draw_indexed_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		if (count_buffer) {
+			ERR_FAIL_COND_MSG(uint64_t(p_offset) + uint64_t(p_draw_count - 1) * MAX(p_stride, 20u) + 20 > buffer->size, "The maximum draw count reaches past the end of buffer.");
+			draw_graph.add_draw_list_draw_indirect_count(true, buffer->driver_id, p_offset, count_buffer->driver_id, p_count_offset, p_draw_count, p_stride);
+		} else {
+			draw_graph.add_draw_list_draw_indexed_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		}
 	} else {
 		ERR_FAIL_COND_MSG(p_offset + 16 > buffer->size, "Offset provided (+16) is past the end of buffer.");
 
-		draw_graph.add_draw_list_draw_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		if (count_buffer) {
+			ERR_FAIL_COND_MSG(uint64_t(p_offset) + uint64_t(p_draw_count - 1) * MAX(p_stride, 16u) + 16 > buffer->size, "The maximum draw count reaches past the end of buffer.");
+			draw_graph.add_draw_list_draw_indirect_count(false, buffer->driver_id, p_offset, count_buffer->driver_id, p_count_offset, p_draw_count, p_stride);
+		} else {
+			draw_graph.add_draw_list_draw_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		}
 	}
 
 	draw_list.state.draw_count++;
 
 	if (buffer->draw_tracker != nullptr) {
 		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
+	}
+	if (count_buffer && count_buffer != buffer) {
+		if (count_buffer->draw_tracker != nullptr) {
+			draw_graph.add_draw_list_usage(count_buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
+		}
+		_check_transfer_worker_buffer(count_buffer);
 	}
 
 	_check_transfer_worker_buffer(buffer);
@@ -7690,12 +7775,47 @@ void RenderingDevice::_wait_for_transfer_workers() {
 	}
 }
 
+// A worker's staging buffer is sized for the largest transfer it ever made
+// (the next power of two), so one large buffer or texture created with data
+// kept that much CPU-visible memory for good. Every 60 frames: a worker with
+// no new operation for 5 checks (300 frames) and a staging buffer over 64 KB
+// frees it. The next transfer creates one of the size it needs.
+void RenderingDevice::_trim_transfer_workers() {
+	if (frames_drawn % 60 != 30) {
+		return;
+	}
+	MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
+	for (uint32_t i = 0; i < transfer_worker_pool_size; i++) {
+		TransferWorker *worker = transfer_worker_pool[i];
+		if (!worker->thread_mutex.try_lock()) {
+			continue; // In use by another thread.
+		}
+		if (worker->operations_counter != worker->trim_operations || worker->recording) {
+			worker->trim_operations = worker->operations_counter;
+			worker->trim_idle_checks = 0;
+		} else if (++worker->trim_idle_checks >= 5 && worker->staging_buffer_size_allocated > 64 * 1024) {
+			if (worker->submitted) {
+				// Submitted 300 frames ago, so this does not block.
+				_wait_for_transfer_worker(worker);
+			}
+			driver->buffer_free(worker->staging_buffer);
+			worker->staging_buffer = RDD::BufferID();
+			worker->staging_buffer_size_allocated = 0;
+			worker->max_transfer_size = 0;
+			worker->trim_idle_checks = 0;
+		}
+		worker->thread_mutex.unlock();
+	}
+}
+
 void RenderingDevice::_free_transfer_workers() {
 	MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
 	for (uint32_t i = 0; i < transfer_worker_pool_size; i++) {
 		TransferWorker *worker = transfer_worker_pool[i];
 		driver->fence_free(worker->command_fence);
-		driver->buffer_free(worker->staging_buffer);
+		if (worker->staging_buffer.id != 0) {
+			driver->buffer_free(worker->staging_buffer);
+		}
 		driver->command_pool_free(worker->command_pool);
 		memdelete(worker);
 	}
@@ -8243,6 +8363,7 @@ void RenderingDevice::draw_command_insert_label(String p_label_name, const Color
 void RenderingDevice::draw_command_end_label() {
 	ERR_RENDER_THREAD_GUARD();
 
+
 	draw_graph.end_label();
 }
 
@@ -8488,6 +8609,9 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		upload_staging_buffers.current = (upload_staging_buffers.current + 1) % upload_staging_buffers.blocks.size();
 		upload_staging_buffers.used = false;
 	}
+	// Download blocks are left alone: pending readbacks can refer to them.
+	_trim_staging_blocks(upload_staging_buffers);
+	_trim_transfer_workers();
 
 	if (download_staging_buffers.used) {
 		download_staging_buffers.current = (download_staging_buffers.current + 1) % download_staging_buffers.blocks.size();

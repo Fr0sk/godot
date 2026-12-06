@@ -900,6 +900,8 @@ public:
 
 	FUNC4(environment_set_tonemap, RID, RSE::EnvironmentToneMapper, float, float)
 	FUNC2(environment_set_tonemap_agx_contrast, RID, float)
+	FUNC6(environment_set_tonemap_piecewise, RID, float, float, float, float, float)
+	FUNC13(environment_set_atmosphere, RID, bool, float, float, const Vector3 &, float, const Vector3 &, const Vector3 &, float, float, const Vector3 &, const Color &, bool)
 
 	FUNC7(environment_set_adjustment, RID, bool, float, float, float, bool, RID)
 
@@ -920,6 +922,7 @@ public:
 	FUNC4(environment_set_ddgi_volume, RID, bool, const Vector3 &, const Vector3 &)
 	FUNC2(environment_set_ddgi_bounce_energy, RID, float)
 	FUNC2(environment_set_ddgi_realtime_updates, RID, bool)
+	FUNC2(environment_set_osc_gi_enabled, RID, bool)
 	FUNC3(environment_set_ddgi_baked_data, RID, int, const Dictionary &)
 
 	FUNC3R(Ref<Image>, environment_bake_panorama, RID, bool, const Size2i &)
@@ -951,6 +954,7 @@ public:
 	FUNC8(camera_attributes_set_dof_blur, RID, bool, float, float, bool, float, float, float)
 	FUNC3(camera_attributes_set_exposure, RID, float, float)
 	FUNC6(camera_attributes_set_auto_exposure, RID, bool, float, float, float, float)
+	FUNC5(camera_attributes_set_auto_exposure_metering, RID, RSE::CameraAttributesAutoExposureMetering, float, float, float)
 
 	/* SCENARIO API */
 
@@ -976,6 +980,26 @@ public:
 	FUNC2(instance_set_layer_mask, RID, uint32_t)
 	FUNC3(instance_set_pivot_data, RID, float, bool)
 	FUNC2(instance_set_transform, RID, const Transform3D &)
+
+	virtual void instances_set_transforms(const RID *p_instances, const Transform3D *p_transforms, uint32_t p_count) override {
+		if (p_count == 0) {
+			return;
+		}
+		WRITE_ACTION
+		if (ASYNC_COND_PUSH) {
+			// The caller's arrays don't outlive the call: copy them into the command.
+			Vector<RID> instances;
+			instances.resize(p_count);
+			memcpy(instances.ptrw(), p_instances, sizeof(RID) * p_count);
+			Vector<Transform3D> transforms;
+			transforms.resize(p_count);
+			memcpy(transforms.ptrw(), p_transforms, sizeof(Transform3D) * p_count);
+			command_queue.push(RSG::scene, &RenderingMethod::instances_set_transforms_queued, instances, transforms);
+		} else {
+			command_queue.flush_if_pending();
+			RSG::scene->instances_set_transforms(p_instances, p_transforms, p_count);
+		}
+	}
 	FUNC2(instance_attach_object_instance_id, RID, ObjectID)
 	FUNC3(instance_set_blend_shape_weight, RID, int, float)
 	FUNC3(instance_set_surface_override_material, RID, int, RID)
@@ -1214,9 +1238,7 @@ public:
 #endif
 
 	virtual uint64_t get_rendering_info(RSE::RenderingInfo p_info) override;
-#ifdef RD_ENABLED
 	virtual RenderingDeviceEnums::DeviceType get_video_adapter_type() const override;
-#endif
 
 	virtual void set_frame_profiling_enabled(bool p_enable) override;
 	virtual Vector<RenderingServerTypes::FrameProfileArea> get_frame_profile() override;

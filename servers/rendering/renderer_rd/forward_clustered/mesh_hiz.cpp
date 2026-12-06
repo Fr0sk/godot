@@ -66,7 +66,7 @@ bool ensure_buffer(RID &r_buffer, uint32_t &r_capacity, uint32_t p_needed, uint3
 	if (r_buffer.is_valid()) {
 		rd->free_rid(r_buffer);
 	}
-	r_capacity = Math::next_power_of_2(MAX(p_needed, 1u));
+	r_capacity = gpu_buffer_capacity(p_needed);
 	r_buffer = rd->storage_buffer_create(r_capacity * p_element_size, {}, p_usage);
 	if (r_buffer.is_null()) {
 		r_capacity = 0;
@@ -100,7 +100,8 @@ bool RenderForwardClustered::_setup_hzb(const RenderDataRD *p_render_data, Rende
 	}
 	const Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	const Size2i size = rb->get_internal_size();
-	const Size2i padded(Math::next_power_of_2(uint32_t(size.width)), Math::next_power_of_2(uint32_t(size.height)));
+	// Half the depth buffer's resolution (mesh_hiz_inc.glsl), padded to powers of two.
+	const Size2i padded(MAX(1u, Math::next_power_of_2(uint32_t(size.width)) >> 1), MAX(1u, Math::next_power_of_2(uint32_t(size.height)) >> 1));
 	// Twice the base image bounds the full mip chain even for 1-pixel strips.
 	if (uint64_t(padded.width) * padded.height * 8 > 64 * 1024 * 1024) {
 		return false;
@@ -121,12 +122,17 @@ bool RenderForwardClustered::_setup_hzb(const RenderDataRD *p_render_data, Rende
 	}
 	if (mesh_hiz.reduce_version.is_null()) {
 		Vector<String> modes;
-		modes.push_back("\n#define MODE_COPY\n");
-		modes.push_back("");
+		for (uint32_t mode = 0; mode < 2; mode++) {
+			for (uint32_t levels = 1; levels <= MeshHiZ::REDUCE_LEVELS; levels++) {
+				modes.push_back(vformat("\n%s#define LEVELS %d\n", mode == 0 ? "#define MODE_FIRST\n" : "", levels));
+			}
+		}
 		mesh_hiz.reduce_shader.initialize(modes);
 		mesh_hiz.reduce_version = mesh_hiz.reduce_shader.version_create();
 		for (uint32_t mode = 0; mode < 2; mode++) {
-			mesh_hiz.reduce_pipelines[mode] = rd->compute_pipeline_create(mesh_hiz.reduce_shader.version_get_shader(mesh_hiz.reduce_version, mode));
+			for (uint32_t levels = 0; levels < MeshHiZ::REDUCE_LEVELS; levels++) {
+				mesh_hiz.reduce_pipelines[mode][levels] = rd->compute_pipeline_create(mesh_hiz.reduce_shader.version_get_shader(mesh_hiz.reduce_version, mode * MeshHiZ::REDUCE_LEVELS + levels));
+			}
 		}
 		Vector<String> occlude_modes;
 		occlude_modes.push_back("");
@@ -136,7 +142,17 @@ bool RenderForwardClustered::_setup_hzb(const RenderDataRD *p_render_data, Rende
 		mesh_hiz.occlude_pipeline = rd->compute_pipeline_create(mesh_hiz.occlude_shader.version_get_shader(mesh_hiz.occlude_version, 0));
 		mesh_hiz.split_pipeline = rd->compute_pipeline_create(mesh_hiz.occlude_shader.version_get_shader(mesh_hiz.occlude_version, 1));
 	}
-	if (mesh_hiz.reduce_pipelines[0].is_null() || mesh_hiz.reduce_pipelines[1].is_null() || mesh_hiz.occlude_pipeline.is_null() || mesh_hiz.split_pipeline.is_null()) {
+	for (const RID &pipeline : mesh_hiz.reduce_pipelines[0]) {
+		if (pipeline.is_null()) {
+			return false;
+		}
+	}
+	for (const RID &pipeline : mesh_hiz.reduce_pipelines[1]) {
+		if (pipeline.is_null()) {
+			return false;
+		}
+	}
+	if (mesh_hiz.occlude_pipeline.is_null() || mesh_hiz.split_pipeline.is_null()) {
 		return false;
 	}
 	p_buffers->hzb.mipmaps = mipmaps;
@@ -151,16 +167,18 @@ void RenderForwardClustered::_build_hzb(const RenderDataRD *p_render_data, Rende
 	const Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	RD *rd = RD::get_singleton();
 	const Size2i size = rb->get_internal_size();
-	const Size2i padded(Math::next_power_of_2(uint32_t(size.width)), Math::next_power_of_2(uint32_t(size.height)));
+	// Half the depth buffer's resolution (mesh_hiz_inc.glsl), padded to powers of two.
+	const Size2i padded(MAX(1u, Math::next_power_of_2(uint32_t(size.width)) >> 1), MAX(1u, Math::next_power_of_2(uint32_t(size.height)) >> 1));
 	const uint32_t mipmaps = p_buffers->hzb.mipmaps;
 	const RID sampler = RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	rd->capture_timestamp("Mesh CLOD HZB");
 	RD::ComputeListID compute = rd->compute_list_begin();
-	for (uint32_t mip = 0; mip < mipmaps; mip++) {
+	// Up to four levels per dispatch (mesh_hiz_reduce.glsl).
+	for (uint32_t mip = 0; mip < mipmaps; mip += MeshHiZ::REDUCE_LEVELS) {
 		const uint32_t mode = mip == 0 ? 0 : 1;
-		const RID shader = mesh_hiz.reduce_shader.version_get_shader(mesh_hiz.reduce_version, mode);
+		const uint32_t levels = MIN(MeshHiZ::REDUCE_LEVELS, mipmaps - mip);
+		const RID shader = mesh_hiz.reduce_shader.version_get_shader(mesh_hiz.reduce_version, mode * MeshHiZ::REDUCE_LEVELS + levels - 1);
 		const RID source = mip == 0 ? rb->get_depth_texture(0) : rb->get_texture_slice(hzb_scope(), hzb_name(), 0, mip - 1);
-		const RID target = rb->get_texture_slice(hzb_scope(), hzb_name(), 0, mip);
 		const Size2i source_size = mip == 0 ? size : Size2i(MAX(1, padded.width >> (mip - 1)), MAX(1, padded.height >> (mip - 1)));
 		const Size2i target_size(MAX(1, padded.width >> mip), MAX(1, padded.height >> mip));
 		const int32_t push[4] = { source_size.width, source_size.height, target_size.width, target_size.height };
@@ -171,20 +189,32 @@ void RenderForwardClustered::_build_hzb(const RenderDataRD *p_render_data, Rende
 		source_uniform.append_id(sampler);
 		source_uniform.append_id(source);
 		uniforms.push_back(source_uniform);
-		RD::Uniform target_uniform;
-		target_uniform.binding = 1;
-		target_uniform.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-		target_uniform.append_id(target);
-		uniforms.push_back(target_uniform);
-		rd->compute_list_bind_compute_pipeline(compute, mesh_hiz.reduce_pipelines[mode]);
+		for (uint32_t level = 0; level < levels; level++) {
+			RD::Uniform target_uniform;
+			target_uniform.binding = 1 + level;
+			target_uniform.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			target_uniform.append_id(rb->get_texture_slice(hzb_scope(), hzb_name(), 0, mip + level));
+			uniforms.push_back(target_uniform);
+		}
+		rd->compute_list_bind_compute_pipeline(compute, mesh_hiz.reduce_pipelines[mode][levels - 1]);
 		rd->compute_list_bind_uniform_set(compute, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
 		rd->compute_list_set_push_constant(compute, push, sizeof(push));
 		rd->compute_list_dispatch(compute, (target_size.width + 7) / 8, (target_size.height + 7) / 8, 1);
-		if (mip + 1 < mipmaps) {
+		if (mip + levels < mipmaps) {
 			rd->compute_list_add_barrier(compute);
 		}
 	}
 	rd->compute_list_end();
+
+	// The directional shadow passes run after the depth pre-pass (phase 2
+	// included): their receiver masks read its final depth. The pyramid's
+	// conditions (no MSAA, no custom depth) hold for it too.
+	shadow_receivers.view_valid = p_render_data->scene_data->view_count == 1;
+	shadow_receivers.depth_texture = rb->get_depth_texture(0);
+	shadow_receivers.size = size;
+	shadow_receivers.volumetric_fog = p_render_data->environment.is_valid() && environment_get_volumetric_fog_enabled(p_render_data->environment);
+	shadow_receivers.cam_projection = p_render_data->scene_data->get_cam_projection();
+	shadow_receivers.cam_transform = p_render_data->scene_data->cam_transform;
 }
 
 bool RenderForwardClustered::_setup_mesh_clod_occlusion(const RenderDataRD *p_render_data, RenderBufferDataForwardClustered *p_buffers) {
@@ -220,7 +250,7 @@ bool RenderForwardClustered::_setup_mesh_clod_occlusion(const RenderDataRD *p_re
 		if (buffers.history.is_valid()) {
 			rd->free_rid(buffers.history);
 		}
-		const uint32_t capacity = Math::next_power_of_2(MAX(all_groups * 2, 1024u));
+		const uint32_t capacity = gpu_buffer_capacity(all_groups * 2, 1024u);
 		buffers.history = rd->storage_buffer_create(capacity * sizeof(uint32_t));
 		buffers.history_capacity = buffers.history.is_valid() ? capacity : 0;
 		buffers.history_used = 0;
@@ -269,6 +299,7 @@ bool RenderForwardClustered::_setup_mesh_clod_occlusion(const RenderDataRD *p_re
 			buffers.history_used += resident.group_count;
 		}
 		input.history[0] = slot->value.offset;
+		input.history[1] = list.element_info[i].mesh_clod_draw;
 		groups_total = MAX(groups_total, input.params[1] / 5 + resident.group_count);
 		inputs.push_back(input);
 		buffers.occlusion_work.push_back({ resident.groups, resident.group_count });
@@ -279,24 +310,35 @@ bool RenderForwardClustered::_setup_mesh_clod_occlusion(const RenderDataRD *p_re
 	if (!ensure_buffer(buffers.occlusion_inputs, buffers.occlusion_capacity, inputs.size(), sizeof(OcclusionInput))) {
 		return false;
 	}
-	// Pass commands mirror the selection command buffer, word for word.
+	// Pass streams have the selection command buffer's layout. The colour
+	// stream is always needed; the depth streams only with two passes.
 	const uint32_t command_words = buffers.group_capacity * 5;
 	if (buffers.pass_command_capacity != command_words) {
-		for (RID *buffer : { &buffers.depth_commands, &buffers.phase2_commands }) {
+		for (RID *buffer : { &buffers.color_commands, &buffers.depth_commands, &buffers.phase2_commands }) {
 			if (buffer->is_valid()) {
 				rd->free_rid(*buffer);
+				*buffer = RID();
 			}
-			*buffer = rd->storage_buffer_create(command_words * sizeof(uint32_t), {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		}
 		buffers.pass_command_capacity = command_words;
 	}
-	if (buffers.depth_commands.is_null() || buffers.phase2_commands.is_null() || groups_total > buffers.group_capacity) {
-		buffers.pass_command_capacity = 0;
+	const bool two_pass = GLOBAL_GET("rendering/geometry/cluster_lod/occlusion_two_pass");
+	RID *const streams[3] = { &buffers.color_commands, &buffers.depth_commands, &buffers.phase2_commands };
+	for (uint32_t stream = 0; stream < (two_pass ? 3u : 1u); stream++) {
+		if (streams[stream]->is_null()) {
+			*streams[stream] = rd->storage_buffer_create(command_words * sizeof(uint32_t), {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		}
+		if (streams[stream]->is_null()) {
+			buffers.pass_command_capacity = 0;
+			return false;
+		}
+	}
+	if (groups_total > buffers.group_capacity) {
 		return false;
 	}
 	rd->buffer_update(buffers.occlusion_inputs, 0, inputs.size() * sizeof(OcclusionInput), inputs.ptr());
 	buffers.occlusion_ready = true;
-	buffers.two_pass = GLOBAL_GET("rendering/geometry/cluster_lod/occlusion_two_pass");
+	buffers.two_pass = two_pass;
 	return true;
 }
 
@@ -312,9 +354,9 @@ void RenderForwardClustered::_split_mesh_clod_occlusion(RenderBufferDataForwardC
 	rd->compute_list_bind_compute_pipeline(compute, mesh_hiz.split_pipeline);
 	for (uint32_t draw = 0; draw < buffers.occlusion_work.size(); draw++) {
 		LocalVector<RD::Uniform> uniforms;
-		const RID resources[5] = { buffers.occlusion_work[draw].groups, buffers.occlusion_inputs, buffers.commands, buffers.history, buffers.depth_commands };
-		const uint32_t bindings[5] = { 0, 1, 2, 5, 6 };
-		for (uint32_t i = 0; i < 5; i++) {
+		const RID resources[6] = { buffers.occlusion_work[draw].groups, buffers.occlusion_inputs, buffers.selection, buffers.history, buffers.depth_commands, buffers.counts };
+		const uint32_t bindings[6] = { 0, 1, 2, 5, 6, 8 };
+		for (uint32_t i = 0; i < 6; i++) {
 			RD::Uniform uniform;
 			uniform.binding = bindings[i];
 			uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -327,7 +369,7 @@ void RenderForwardClustered::_split_mesh_clod_occlusion(RenderBufferDataForwardC
 		statistics.append_id(p_buffers->geometry_statistics.buffer);
 		uniforms.push_back(statistics);
 		rd->compute_list_bind_uniform_set(compute, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
-		const uint32_t push[4] = { draw, 1, 0, 0 };
+		const uint32_t push[4] = { draw, 1, buffers.compact ? 1u : 0u, buffers.draw_capacity };
 		rd->compute_list_set_push_constant(compute, push, sizeof(push));
 		rd->compute_list_dispatch(compute, (buffers.occlusion_work[draw].count + 63) / 64, 1, 1);
 	}
@@ -431,7 +473,7 @@ bool RenderForwardClustered::_setup_multimesh_occlusion(const RenderDataRD *p_re
 				rd->free_rid(buffer);
 			}
 		}
-		cull.history_capacity = Math::next_power_of_2(MAX(history_words, 1u));
+		cull.history_capacity = gpu_buffer_capacity(history_words);
 		for (RID &buffer : cull.history) {
 			buffer = rd->storage_buffer_create(cull.history_capacity * sizeof(uint32_t));
 		}
@@ -613,9 +655,11 @@ void RenderForwardClustered::_occlude_mesh_clod(const RenderDataRD *p_render_dat
 	rd->compute_list_bind_compute_pipeline(compute, mesh_hiz.occlude_pipeline);
 	for (uint32_t draw = 0; draw < buffers.occlusion_work.size(); draw++) {
 		LocalVector<RD::Uniform> uniforms;
-		const RID resources[5] = { buffers.occlusion_work[draw].groups, buffers.occlusion_inputs, buffers.commands, buffers.history, buffers.phase2_commands };
-		const uint32_t bindings[5] = { 0, 1, 2, 5, 6 };
-		for (uint32_t i = 0; i < 5; i++) {
+		// Without two passes, nothing is written to the phase-2 stream; bind the colour stream in its place.
+		const RID resources[7] = { buffers.occlusion_work[draw].groups, buffers.occlusion_inputs, buffers.selection, buffers.history,
+			buffers.two_pass ? buffers.phase2_commands : buffers.color_commands, buffers.color_commands, buffers.counts };
+		const uint32_t bindings[7] = { 0, 1, 2, 5, 6, 7, 8 };
+		for (uint32_t i = 0; i < 7; i++) {
 			RD::Uniform uniform;
 			uniform.binding = bindings[i];
 			uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -634,7 +678,7 @@ void RenderForwardClustered::_occlude_mesh_clod(const RenderDataRD *p_render_dat
 		statistics.append_id(p_buffers->geometry_statistics.buffer);
 		uniforms.push_back(statistics);
 		rd->compute_list_bind_uniform_set(compute, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
-		const uint32_t push[4] = { draw, buffers.two_pass ? 1u : 0u, 0, 0 };
+		const uint32_t push[4] = { draw, buffers.two_pass ? 1u : 0u, buffers.compact ? 1u : 0u, buffers.draw_capacity };
 		rd->compute_list_set_push_constant(compute, push, sizeof(push));
 		rd->compute_list_dispatch(compute, (buffers.occlusion_work[draw].count + 63) / 64, 1, 1);
 	}

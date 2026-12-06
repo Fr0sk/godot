@@ -1,5 +1,696 @@
 # Update log
 
+## 2026-12-06 (merge: `diginaat/dev` into `diginaat`)
+
+* **Merged**: `diginaat/dev` (175 commits, upstream Godot `5ba7e0ac41`, PhysX `038f5948c6`)
+  into `diginaat`. Conflicts: `CUSTOM_BUILD.md`, `scene/main/node.h`,
+  `scene/resources/resource_format_text.cpp`, `version.py`; all resolved by hand.
+  The fork's `[exposed ...]` text-scene tag was re-applied onto `dev`'s reverted
+  `_parse_node_tag`/`save()` shape; the round trip (load sets `_contains_exposed_nodes`,
+  save writes the tag) was verified with the built editor.
+* **Chose**: `version.py` status `rc.reginleif`, combining `dev`'s upstream `rc` bump with
+  this branch's fork marker. Release names use the part before the dot, so the tag stays
+  `godot4.8-rc-...`; see [project overview](/project/overview.md).
+* **Mistake**: [a reverted upstream refactor under a fork patch](/mistakes/reverted-upstream-feature-under-fork-patch.md).
+* **Build**: full `linuxbsd` editor build compiles and links (the link needs
+  `use_static_cpp=no` here because static libstdc++ isn't installed).
+
+## 2026-12-06 (sync: PhysX module 038f5948c6)
+
+* **Synced**: PhysX module `aaafe7ed42` -> `038f5948c6` (30 commits) on `dev`; upstream Godot and NVIDIA unchanged.
+  Three adaptations to this fork's API (PhysicsServer3D enums in `PS3DE`, `Color` without `components`,
+  `Node3DEditorViewport` in its own header). Smoke: PhysX GPU (game and editor), path tracer, DDGI, contact shadows unchanged.
+* **Merged into dev**: the lighting work (`dev-lighting`). OSC-GI, XeGTAO, the native denoiser and `dev-pt` stay out by decision.
+
+## 2026-12-06 (lighting: contact shadows from all lights)
+
+* **Implemented**: [contact shadows for omni, spot and area lights](/project/contact-shadows-all-lights.md),
+  Forward+; precision 95-97 % against the shadow-map shadow for every light type; 0.48 ms per full-screen light at 3.7 MP.
+* **Found**: [area-light shadows vanish on coarse meshes](/project/area-light-paraboloid-shadows.md) (pre-existing, open).
+* **Mistake**: [frame analysis with GDScript pixel loops](/mistakes/gdscript-pixel-loops-for-frame-analysis.md).
+  **Success**: [one light per color channel](/successes/one-light-per-color-channel.md).
+* **Tools**: `contact` view (`--light`, `--range`, `--perf`), `tools/contact_check.py`, raw float frame dumps.
+
+## 2026-12-06 (lighting: atmosphere)
+
+* **Implemented**: [physically based atmosphere](/project/physical-atmosphere.md), Hillaire 2020,
+  Forward+ and Mobile; vs an independent reference max 2.5 % by day, 9.8 % at twilight; +0.095 ms at 3.7 MP.
+* **Mistake**: [sky-view horizon placed with acos instead of asin](/mistakes/horizon-acos-for-asin.md).
+  **Success**: [independent numpy integration as the atmosphere oracle](/successes/independent-numeric-atmosphere-reference.md).
+* **Tools**: `atmosphere` view (`--shot`, `--scenery`, `--perf`), `tools/atmosphere_check.py`.
+
+## 2026-12-06 (lighting: piecewise tonemapper)
+
+* **Implemented**: [piecewise tonemapper](/project/piecewise-tonemapper.md), Hable 2017,
+  validated on Forward+ and Mobile against a reference evaluation (max 8e-4).
+* **Mistake**: [doctool rewrote the working tree](/mistakes/doctool-rewrites-tree.md).
+* **Tools**: `tools/piecewise_check.py`; tonemap view `--tonemap=piecewise` and curve arguments.
+
+## 2026-12-06 (lighting: specular occlusion)
+
+* **Implemented**: [specular occlusion table](/project/specular-occlusion-lut.md) on Forward+,
+  GPU vs exact integral 0.0016 mean (roughness 0.3); the Lagarde fit and
+  cone-cone measured and rejected (0.19, 0.13 mean).
+* **Mistake**: [constant view vector assumed for an orthogonal camera](/mistakes/ortho-view-vector-assumed-constant.md).
+* **Tools**: `specocc` view, `tools/make_specular_occlusion_lut.py`, `tools/specocc_check.py`.
+
+## 2026-12-06 (lighting: auto exposure histogram metering)
+
+* **Implemented**: [auto exposure histogram metering](/project/auto-exposure-histogram-metering.md),
+  default metering on Forward+; a 3 % spot at 1000x leaves exposure exact
+  (average metering: 39x); 0.062 ms at 1.95 MP vs 0.155 ms (RTX 3060).
+* **Mistake**: [fork-only enum in the shared test script](/mistakes/fork-enum-in-shared-test-script.md).
+  **Success**: [analytic step response at two frame rates](/successes/analytic-step-response-check.md).
+* **Tool**: `exposure` view in `misc/lighting_test_project` (`--perf=1` for cost).
+
+## 2026-12-06 (lighting: ACES reference output transform)
+
+* **Implemented**: [ACES Reference tonemapper](/project/aces-reference-tonemapper.md),
+  `TONE_MAPPER_ACES_REFERENCE`, analytic instead of the planned LUT; GPU
+  vs OpenColorIO within 6.6e-4, +0.028 ms at 1.95 MP (RTX 3060).
+* **Mistake**: [uniform-array fixture suspected on Compatibility](/mistakes/uniform-array-fixture-in-compatibility.md).
+  **Success**: [two independent references for a GPU transform](/successes/independent-oracle-for-gpu-transform.md).
+* **Tool**: `misc/lighting_test_project/tools/aces_check.py`, `tonemap` view.
+
+## 2026-12-06 (lighting: point-light regression)
+
+* **Fixed**: point lights 5% slower after the sized-light work; sized shading now behind the `use_light_size` specialization constant ([finding](/project/sized-light-ltc-sphere.md)).
+* **Mistake**: [guessed the regression cause before compiling code out](/mistakes/guessed-regression-cause-before-compile-out.md). **Success**: [specialization constant for a rare path](/successes/spec-constant-for-rare-shader-path.md).
+
+## 2026-12-06 (photometric lighting and color, phase A-C)
+
+* **Implemented**: [sized lights with the LTC sphere and an energy split](/project/sized-light-ltc-sphere.md);
+  docs in docs/rendering/ (architecture, material response, color science,
+  research, performance, validation, roadmap).
+* **Research**: [Atom lighting and color in source](/research/o3de-atom-lighting-color.md),
+  [CRYENGINE source access](/research/cryengine-source-access.md).
+* **Mistakes**: per-pixel cache register pressure, float32 closed forms,
+  pkill matching its own shell. **Success**: interleaved in-process A/B.
+
+## 2026-12-06 (parallel node creation)
+
+* **Measured, not added**: [parallel node creation in instantiate](/project/parallel-node-creation-measured.md):
+  40 ms serial, 35 ms on 3 tasks (one CCX), 55 ms on 6-12 per 100k nodes
+  (rerun on an idle machine; the first runs had two stray processes).
+
+## 2026-12-06 (deferred pipeline waits)
+
+* **Implemented**: [deferred pipeline waits](/project/deferred-pipeline-waits.md)
+  (the "specialized-first scheduling" proposal in
+  `docs/shader-permutations/memory.md`): cold 120-material add frame 115 to
+  31-42 s, 21.5 s with the new `rendering/shader_compiler/low_priority_ubershaders`
+  (off by default); warm unchanged, images identical, smoke OK.
+* **Mistake**: [driver disk cache per executable](/mistakes/driver-disk-cache-per-executable.md).
+* **Tool**: `devtools/test/shader_bench.sh`, the Linux shader bench, with
+  `--set` for project settings.
+
+## 2026-12-06 (threaded render lists)
+
+* **Implemented**: [Forward+ render lists filled on worker threads](/project/parallel-render-lists.md)
+  (roadmap Phase 4.2/4.3, branch `dev-render-mt`): `massive_100k`
+  render-list CPU 52.1 to 43.3 ms, `lights_20k` 16.7 to 14.1,
+  `shared_20k` 15.3 to 13.8; validation mode clean on the CPU and GPU
+  paths. Padding the chunks and writing to CPU memory were measured and
+  dropped.
+* **Mistake**: [validated through write-combined memory](/mistakes/validated-through-write-combined-memory.md).
+* **Finding**: [device lost with --gpu-profile on the GPU path](/project/gpu-profile-device-lost.md)
+  (known issue, not fixed).
+
+## 2026-12-06 (sync name)
+
+* **Process**: the upstream update procedure in `CUSTOM_BUILD.md` is now
+  named "sync upstream with diginaat": upstream Godot, the PhysX module and
+  NVIDIA are added on top of the fork, and every fork change must still
+  work afterwards.
+
+## 2026-12-05 (heavy2d modes, row prefetch)
+
+* **Finding**: [heavy2d bimodal layout](/project/heavy2d-bimodal-layout.md):
+  the release heavy2d "+10%" is a per-run layout mode (40.4 or 47.2 ms,
+  one miss per node on the canvas Item), not the lifetime-rows commit.
+  [Mistake](/mistakes/single-binary-ab-in-bimodal-layout.md) added.
+* **Measured, not added**: child-row prefetch in the propagation walk
+  (parents 100k, ahead 4/8/16 no faster than 0).
+
+## 2026-12-05 (render-link chunks, BVH refit)
+
+* **Measured**: render-link chunk size and threshold in release (512 rows,
+  parallel from 4096) in the [data-driven core plan](/project/data-driven-core-plan.md).
+* **Implemented**: `DynamicBVH::refit_leaf()` / `refit_end()`, used for the
+  geometry tree by the scene cull: windowed release parents 100k 76.8 to
+  40.5 ms, 20k 10.9 to 7.5; no slowdown over 1500 frames or with
+  teleporting meshes.
+* **Implemented**: parallel dirty instance update in the scene cull (worker
+  phase for moved meshes, serial follow-up), with concurrent transforms in
+  Forward+: windowed release parents 100k 41.1 to 22.8 ms, 20k 7.5 to
+  4.15, heavy 13.0 to 10.1; chunk and threshold measured (256, from 2048).
+* **Fixed**: CanvasItem global transform outside the tree (broken since D4,
+  caught by two upstream unit tests); [mistake](/mistakes/unit-suite-not-run-after-row-tables.md)
+  and [success](/successes/parallel-phase-serial-followup.md) added.
+
+## 2026-12-05 (D5, D6, lifetime rows, threading)
+
+* **Implemented**: in the [data-driven core plan](/project/data-driven-core-plan.md):
+  transform rows for the node's lifetime (heavy 100k -9%, instance -11%
+  in release), parallel propagation for wide fan-outs (wide 100k -60%),
+  render links queued by row and prepared on the worker threads, and one
+  writer per shared row for concurrent global evaluation. Research
+  sources (Unity, Bevy, Unreal, Naughty Dog, Intel GTS) recorded there.
+* **Finding**: [thread groups read wrong global transforms under a shared dirty parent](/project/thread-group-shared-parent-race.md)
+  (upstream too; fixed by the claim bit).
+* **Open**: heavy2d +10% in release (later found to be a [layout mode](/project/heavy2d-bimodal-layout.md), not a regression), parallel render links not faster yet.
+* **Not done**: rows in depth order (fragmented rows walk as fast).
+* **Merged into `dev`**: `dev`'s loop over dirty global chains
+  (`Node3D::_update_global_transform_chain()`) is replaced by the row walk
+  (`_evaluate_global_row()`), which it was written against the old fields
+  for; its process loop prefetches (script instance, instance ID, local
+  transform) are kept on the row loop.
+
+## 2026-12-05 (D3, intrusive owned list)
+
+* **Implemented**: [D3](/project/data-driven-core-plan.md) first step,
+  `Node::data.owned` as an intrusive list: instancing -4%.
+
+## 2026-12-05 (D4b, node process table)
+
+* **Implemented**: [D4b](/project/data-driven-core-plan.md), process
+  flags, priorities and the resolved process mode in rows; process lists
+  hold rows. Timers -22 to -33%, scripts 2k -6%; instancing +2-3%.
+  Research sources (Unity, Unreal, Flecs) recorded there.
+* **Mistake**: [removed reads that were hidden prefetches](/mistakes/removed-reads-were-hidden-prefetches.md).
+
+## 2026-12-05 (D4, CanvasItem transform table)
+
+* **Implemented**: the [D4](/project/data-driven-core-plan.md) table for
+  2D and UI (`CanvasItemTransformTable`), shared page storage
+  (`PagedRowTable`); every subclass, plugin and script nodes included,
+  gets its row from the base class. heavy2d -2 to -5%.
+
+## 2026-12-05 (D4, Node3D transform table)
+
+* **Implemented**: [D4](/project/data-driven-core-plan.md), the first
+  backend ECS table: Node3D transform state in paged rows; propagation
+  and global evaluation walk rows only. deep 100k -41%, parents 100k
+  -32%, wide 100k -9%; scene instancing +4%. A first layout without the
+  dirty bits and links in the row was 43% slower (recorded there).
+
+## 2026-12-05 (batched render transforms)
+
+* **Implemented**: from the [data-driven core plan](/project/data-driven-core-plan.md):
+  the Instance hot block, D1 for `set_position`, D2 batched render
+  transforms with prefetched cull loops, and a prefetched transform flush.
+  Moving 20k MeshInstance3D: 20.7 to 17.3 ms per frame; small scenes
+  unchanged.
+
+## 2026-12-05 (engine IDs for a backend ECS)
+
+* **Finding**: [engine IDs as ECS entity handles](/project/engine-ids-for-ecs.md):
+  ObjectID and RID layouts checked in the source; four gaps.
+* **Updated**: [data-driven core plan](/project/data-driven-core-plan.md),
+  D4 as the first backend ECS table, D4b for further tables.
+
+## 2026-12-05 (data-driven core research)
+
+* **Added**: [data-oriented engine cores](/research/data-oriented-engines.md)
+  (Unity DOTS and ECS for all, Unreal Mass, Bevy, Flecs, Godot upstream).
+* **Proposal**: [data-driven core beneath the Node API](/project/data-driven-core-plan.md),
+  small scenes first (D0-D3), then big scenes (D4-D5), opt-in entities (D6).
+
+## 2026-12-05 (moving emitter boost, first variant)
+
+* **Measured**: [moving emitter updates](/ddgi/improvements/moving-emitter-updates.md),
+  first variant: no clear gain over the spread; the baseline responds slower
+  than at step 22. Code on branch `ddgi-moving-emitters`, not merged.
+
+## 2026-12-05 (dynamic GI research)
+
+* **Added**: research notes on [ADGI](/research/adaptive-ddgi.md),
+  [GI-1.0](/research/amd-gi-1-0.md), [idTech 8 GI](/research/idtech8-gi.md)
+  and [AC Shadows RTGI](/research/ac-shadows-rtgi.md), read in full.
+* **Proposal**: [faster probe updates near moving emitters](/ddgi/improvements/moving-emitter-updates.md);
+  the trailing finding predates the emissive lights, so its baseline is
+  measured first.
+
+## 2026-11-29 (DDGI flicker at Low quality, stability research part 2)
+
+* **Added**: [Low preset flicker](/ddgi/findings/low-quality-ray-noise.md):
+  interior at 1080p, Low `flicker_std` 0.077-0.080 against 0.024-0.029
+  for Medium to Ultra; full barriers and the editor debugger change
+  nothing.
+* **Updated**: [stability research](/ddgi/improvements/stability-research.md):
+  noise sources in the inputs (ray count, fixed ray share, RTXGI's
+  per-update brightness clamp, light selection at probe hits, distance
+  blend) and five new candidates.
+* **Changed**: the Low DDGI preset is 128 rays x 512 probes per frame
+  instead of 64 x 1024: `flicker_std` 0.029-0.037 instead of 0.076-0.096,
+  converged brightness at Medium's, same cost, about 20 frames slower to
+  90% of a light change.
+* **Added**: `rendering/global_illumination/ddgi/brightness_clamp`
+  (default 0.10, Low and Custom only), RTXGI's per-update brightness
+  clamp: Low `flicker_std` 0.030-0.032 to 0.028, brightness unchanged.
+  Measured 2026-11-30; response time and cost not measured.
+* **Changed**: the Windows build and setup scripts work in Windows
+  PowerShell 5.1 (native stderr no longer stops the build) and the
+  setup installs the AccessKit dependencies.
+
+## 2026-11-27 (DDGI stability research)
+
+* **Added**: [DDGI stability research](/ddgi/improvements/stability-research.md):
+  the DDGI suite on the current branch (static view 0.00% flicker) and
+  the literature's stability techniques checked against the shaders.
+
+## 2026-11-27 (DDGI flicker since 0.10.1)
+
+* **Seen again**: [render graph finding](/ddgi/findings/render-graph-bounce-loss.md):
+  DDGI probes flicker in spots since 0.10.1 (`flicker_px` 8-16%, baseline
+  0.18%); `GODOT_RG_REORDER=0` or `GODOT_RG_FULL_BARRIERS=1` restore it.
+  Release editors 0.8.1 and 0.9.1 clean. Fixed with a timestamp fence
+  after `_ddgi_process()` (6 runs 0.19-0.26%, GPU cost unchanged); the
+  untracked access is still open. Smoke fails above 1% `flicker_px`.
+* **Added**: [sync points at labels](/successes/sync-point-at-labels.md).
+* **Mistake**: [bisected before reading the KB](/mistakes/bisected-before-reading-the-kb.md).
+* **Protocol**: a DDGI test run with `--frames` alone never quits; noted in
+  [the protocol](/tooling/ddgi-test-protocol.md).
+* **Smoke**: PhysX runs use `--disable-vsync`, and the PhysX example
+  project is imported on first run (a fresh clone failed on `class_name`
+  parse errors).
+## 2026-11-30 (OSC-GI Phase 11)
+
+* **Updated**: OSC-GI module docs: all settings wired (adaptive quality
+  reads OSC-GI's own GPU timestamps), presets measured against the path
+  tracer (Medium, High and Ultra within run noise; the raster's direct
+  light dominates the remaining error), release notes.
+
+## 2026-11-30 (OSC-GI foliage policy)
+
+* **Updated**: OSC-GI DESIGN_DECISIONS D17 (module docs): foliage in the
+  world grid saves 70% of the cache in a forest but loses 4.7 dB against
+  the path tracer (shadowed leaves share sunlit cells), so it is off by
+  default.
+
+## 2026-11-30 (OSC-GI textures and alpha at ray hits)
+
+* **Added**: [Flat-colored test scenes hid that OSC-GI's rays ignored textures and alpha](/mistakes/flat-test-scenes-hid-texture-gap.md):
+  a textured view with an alpha-scissor canopy went from 24.9 to 31.3 dB
+  against the path tracer once hits read textures and alpha test.
+
+## 2026-11-30 (OSC-GI software tracing decision)
+
+* **Added**: [OSC-GI has no software tracing](/osc-gi/software-tracing.md):
+  debug view 5 (every ray hit from the world grid) loses 0.2 to 6.4 dB
+  against the path tracer; Phase 10 decided not to build one.
+
+## 2026-11-30 (OSC-GI pass timings)
+
+* **Updated**: OSC-GI BENCHMARKS.md (module docs) has GPU time per pass at
+  1080p: 0.5 to 1.45 ms; resolve (with reflections) and visibility the
+  largest. Merging resolve and reflections saved no time.
+
+## 2026-11-30 (unbiased path tracer references)
+
+* **Added**: [The path traced reference was the mean of tonemapped noisy frames](/mistakes/averaged-tonemapped-noisy-reference.md):
+  16 spp references were ~6% dark; at 128 spp OSC-GI is room 32.8 dB,
+  interior 40.8, outdoor 33.4, stress 24.7, bleed 33.6.
+* **Updated**: [Compare with the path tracer](/osc-gi/pathtracer-reference.md):
+  the raster's direct light matches within 2% with Lambert; Burley is ~8%
+  brighter.
+
+## 2026-11-30 (OSC-GI world grid)
+
+* **Updated**: [World-space fallback](/osc-gi/world-space-fallback.md) is
+  built: MultiMesh stress view 17.9 to 23.7 dB against the path tracer,
+  room indirect error 17.2% to 12.6%. The room's whole-frame PSNR fell
+  because the raster's direct light (1.19x) no longer cancels too little
+  indirect light: split direct and indirect before judging a GI change.
+
+## 2026-11-30 (OSC-GI Phase 8, part 1)
+
+* **Updated**: [OSC-GI overview](/osc-gi/overview.md): moved instances keep
+  their entries with a shorter history and new secondary sample points
+  (D13); secondary entries grow with distance, outdoors 8,466 live blocks
+  instead of a full pool (D14). Whole-frame PSNR could not tell history
+  cuts of 1, 3 or none apart (within 0.15 dB): the moving box is small.
+
+## 2026-11-30 (OSC-GI Phases 6 and 7)
+
+* **Added**: [Glossy reflections from the filtered SH](/osc-gi/glossy-from-filtered-sh.md):
+  the paper's stochastic entry pick flickered (0.301 against 0.119); the
+  GGX lobe over filtered SH gives 0.130 and 30.2 dB against the path tracer.
+* **Updated**: OSC-GI samples emissive meshes and all lights by importance
+  (no ReSTIR, D11), detects light changes (108 frames to 90%), and renders
+  reflections.
+
+## 2026-11-30 (OSC-GI against the path tracer)
+
+* **Added**: [Compare with the path tracer, with enough diffuse bounces](/osc-gi/pathtracer-reference.md):
+  room 29.9 dB / brightness 1.035, interior 40.4 dB / 1.006 against an
+  8-diffuse-bounce reference; settings change nothing; the raster's direct
+  light (27.0 dB, 1.19x in the room) is the larger remaining error.
+
+## 2026-11-30 (OSC-GI Phase 2: island cache)
+
+* **Updated**: [OSC-GI overview](/osc-gi/overview.md) state. Islands of the meshes in view are
+  built in the background from GPU buffer readbacks (no stall); the
+  triangle lookup lists every triangle per cell, exact and bounded by the
+  triangle count instead of the area (decisions D8 to D10 in
+  modules/osc_gi/docs). Measured in the DDGI test project interior: 44
+  surfaces, 339 islands, 1.8 MiB.
+
+## 2026-11-30 (OSC-GI Phase 1b: renderer hook)
+
+* **Updated**: [OSC-GI overview](/osc-gi/overview.md): Forward+ now asks a
+  registered `RenderGIProviderRD` before DDGI; `Environment.osc_gi_enabled`
+  exists; the module keeps per-view state where OSC-GI is on and frees it
+  when turned off (checked on an RTX 5070). It still renders nothing.
+
+## 2026-11-30 (OSC-GI foundation)
+
+* **Added**: [OSC-GI](/osc-gi/) section: [overview](/osc-gi/overview.md),
+  [world-space fallback proposal](/osc-gi/world-space-fallback.md) and
+  [Unity Surface Cache GI](/osc-gi/unity-surface-cache-gi.md). The
+  module's research, architecture and decisions D1 to D7 are in
+  `modules/osc_gi/docs`. CPU foundation built and unit tested; nothing
+  renders yet.
+
+## 2026-11-29 (DDGI flicker at Low quality, stability research part 2)
+
+* **Added**: [Low preset flicker](/ddgi/findings/low-quality-ray-noise.md):
+  interior at 1080p, Low `flicker_std` 0.077-0.080 against 0.024-0.029
+  for Medium to Ultra; full barriers and the editor debugger change
+  nothing.
+* **Updated**: [stability research](/ddgi/improvements/stability-research.md):
+  noise sources in the inputs (ray count, fixed ray share, RTXGI's
+  per-update brightness clamp, light selection at probe hits, distance
+  blend) and five new candidates.
+* **Changed**: the Low DDGI preset is 128 rays x 512 probes per frame
+  instead of 64 x 1024: `flicker_std` 0.029-0.037 instead of 0.076-0.096,
+  converged brightness at Medium's, same cost, about 20 frames slower to
+  90% of a light change.
+* **Added**: `rendering/global_illumination/ddgi/brightness_clamp`
+  (default 0.10, Low and Custom only), RTXGI's per-update brightness
+  clamp: Low `flicker_std` 0.030-0.032 to 0.028, brightness unchanged.
+  Measured 2026-11-30; response time and cost not measured.
+* **Changed**: the Windows build and setup scripts work in Windows
+  PowerShell 5.1 (native stderr no longer stops the build) and the
+  setup installs the AccessKit dependencies.
+
+## 2026-11-27 (DDGI stability research)
+
+* **Added**: [DDGI stability research](/ddgi/improvements/stability-research.md):
+  the DDGI suite on the current branch (static view 0.00% flicker) and
+  the literature's stability techniques checked against the shaders.
+
+## 2026-11-27 (stock comparison infographic)
+
+* **Updated**: docs/benchmarks/stock-compare.md: a fresh run against stock
+  4.7.2 on `dev-renderer-next` (`957eff26cf`) with an infographic made by
+  the new `devtools/test/stock_compare_chart.py` (levels 2.8-6.1x,
+  scene runtime up to 20x, VRAM below stock in all instance cases).
+
+## 2026-11-27 (occlusion cost measured)
+
+* **Added**: [GPU-path occlusion cost](/project/gpu-occlusion-cost.md):
+  why the fork's GPU time is above stock in open instance bench cases,
+  what occlusion and two-pass cost on the CPU, and what they save in
+  levels. Also records a dropped per-bucket cache.
+
+## 2026-11-27 (dropped: smaller render list buffers)
+
+* **Updated**: [VRAM after unload](/project/vram-shrink-after-unload.md):
+  shrinking render list buffers to 4,096 elements saved 4-5 MB but cost
+  town 0.03 ms render CPU; dropped.
+
+## 2026-11-27 (stock comparison on the development branch)
+
+* **Updated**: docs/benchmarks/stock-compare.md has a second run on
+  `dev-renderer-next` (`338ea26f32`): VRAM below stock in every instance
+  case, city_extreme +31 MB; deep and script scene runtime 1.5x and 1.9x
+  stock; cold shader stall within 3% of stock.
+
+## 2026-11-27 (mistake: a case run alone hid a leak)
+
+* **Added**: [case alone hid the leak](/mistakes/case-alone-hid-the-leak.md):
+  the OD12 span leak showed only when dynamic_20k ran after another case.
+
+## 2026-11-27 (moving instance bounds without fmodf, O6 profile)
+
+* **Added**: [moving instance quantize](/project/moving-instance-quantize.md):
+  the BVH bounds of moving instances are quantized with floor instead of
+  the CRT fmodf (same values for power-of-two units, OD14). city_extreme
+  frame 8.55 to 8.42 ms. Also records the shadow-dirty loop over
+  unshadowed lights as not done, and a dropped attempt at finer scene
+  cull chunks (no gain, small scenes slower) and the main thread culling
+  one chunk itself (no change).
+
+## 2026-11-27 (no lightmap UV scale in the instance table, O1)
+
+* **Updated**: [previous transform table](/project/prev-transform-table.md):
+  the record also drops its lightmap UV scale, which only lightmapped
+  instances read and the GPU path does not take (OD13); 112 to 96 bytes,
+  city_extreme 222 to 219 MB, churn_100k 120.3 to 116.6 MB.
+
+## 2026-11-27 (previous transforms out of the instance table, O1)
+
+* **Added**: [previous transform table](/project/prev-transform-table.md):
+  the instance table record drops its previous transform (160 to 112
+  bytes); instances that moved last frame have an entry in a separate
+  table (OD12). city_extreme 232 to 222 MB, churn_100k 131.5 to 120.3 MB,
+  GPU time unchanged. A first version without compaction uploaded 20,000
+  entries a frame for 2,000 movers (+5% GPU in dynamic_20k after another
+  case); recorded there.
+* **Updated**: [instance data built in the shader](/project/gpu-instance-data-in-shader.md):
+  "Still open" points to OD12.
+
+## 2026-11-27 (global transforms in a loop, O2)
+
+* **Added**: [global transform loop](/project/global-transform-loop.md):
+  `Node3D::get_global_transform()` updates the dirty ancestors in a loop
+  instead of recursing (OD11). scene_bench deep 100k 18.7 to 15.1 ms
+  (stock 18.2), deep 10k 0.465 to 0.432 ms. A prefetch in the dirty walk
+  was tried and dropped (wide and parents 34-43% slower).
+
+## 2026-11-27 (GPU instance data built in the scene shader, O1)
+
+* **Added**: [instance data built in the shader](/project/gpu-instance-data-in-shader.md):
+  no per-member `InstanceData` copy; the scene shader reads the table
+  record, member, bucket and view flags (OD10). city_extreme 287 to 232 MB,
+  forest 165 to 149 MB, massive_100k GPU 0.948 to 0.903 ms.
+* **Updated**: [GPU buffer VRAM](/project/gpu-buffer-vram.md): the
+  per-member instance data is gone.
+
+## 2026-11-27 (VRAM after an unload, O1)
+
+* **Added**: [VRAM after an unload](/project/vram-shrink-after-unload.md):
+  lowest-first GPU instance slots, `gpu_buffer_fits()` shrink rule, CPU
+  render list instance buffers, the RenderingDevice upload staging ring
+  and the transfer worker staging buffers shrink. small_1k after
+  massive_100k 300 to 83 MB (fresh 70), level bench city_extreme 415 to
+  287 MB, forest 221 to 165 MB.
+
+## 2026-11-27 (native property access, O5)
+
+* **Added**: [native property access](/project/native-property-validated-call.md):
+  `Object::get_native()` and `set_native()` call getters and exactly typed
+  setters with `validated_call()`; objects, arrays, dictionaries and
+  converted values keep `call()`. scene_bench script 10k 1.132 to 1.075 ms,
+  100k 23.6 to 22.1 ms.
+
+## 2026-11-27 (HZB build, O3)
+
+* **Added**: [HZB build bound by barriers](/project/hzb-fused-reduce.md):
+  small_1k GPU time per pass against stock (gap 0.039 ms, HZB build 0.018
+  of it); the reduction now writes four levels per dispatch. HZB 0.018 to
+  0.010 ms (small_1k), 0.033 to 0.021 ms (forest_map). `hzb.gd` checks a
+  second, multi-group pyramid. `instance_bench.gd --case=NAME` and
+  `gpu_intervals.gd --prof-min=MS` for profiling one case.
+
+## 2026-11-27 (ubershader cold compile, O4)
+
+* **Added**: [fork code in the ubershader](/project/ubershader-cold-compile.md):
+  the ubershader loads the drawn instance once per stage instead of
+  choosing a buffer at each of 57 field reads, and the DDGI probe capture
+  bit is a pipeline constant of capture ubershaders (precompiled once a
+  view uses DDGI). Cold shader bench: ubershader driver CPU 545 to 496 s,
+  stall 48.4 to 44.3 s; images the same, checked with every draw forced
+  through the ubershader.
+
+## 2026-11-27 (process loop, O2/O5)
+
+* **Added**: [scripted node processing](/project/process-loop-misses.md):
+  `GDScriptInstance::notification()` no longer allocates when no script in
+  the chain has `_notification()`, and the process loop prefetches the
+  script instance and a Node3D's local transform. scene_bench script
+  10k 1.486 to 1.141 ms, 100k 36.1 to 23.6; native unchanged (10k still
+  0.02 ms behind stock). Two prefetch variants that slowed native
+  processing are recorded.
+
+## 2026-11-27 (GPU buffer VRAM, O1)
+
+* **Added**: [VRAM of the GPU-driven systems cut](/project/gpu-buffer-vram.md):
+  growing GPU buffers get an eighth of headroom above 65,536 elements
+  instead of the next power of two, and the HZB starts at half
+  resolution. city_extreme 475 to 415 MB, forest 237 to 221, town 201
+  to 192, a 1k-node scene 80.2 to 72.2 (stock 68.8); GPU time slightly
+  lower. Start of the engine performance brief in `docs/optimization/`.
+
+## 2026-11-27 (mesh occlusion bench, G9)
+
+* **Updated**: [mesh occlusion](/project/mesh-occlusion.md): new
+  `mesh_occlusion_bench.tscn` (SSS spheres in walled courtyards). It found
+  CPU-list batches whose one merged box never hid. Batches now stay local
+  (8x a member's size) while mesh occlusion is on. Street GPU frame 1.043
+  to 0.570 ms; open view +0.017 ms GPU, +0.055 ms CPU; same images.
+
+## 2026-11-27 (light fill CPU, G7)
+
+* **Added**: [render-thread cost of many lights halved](/project/light-fill-cpu.md):
+  `Light::linear_color` (no `pow()` per light per frame), a radix sort
+  of the light depth order, and instanced draws in `bake_cluster()`.
+  `cluster_render.glsl` now merges helper lanes by cluster and element;
+  merging by cluster only lost element bits once a draw held many
+  elements. 4096 lights: render CPU 0.888 to 0.470 ms, GPU 1.697 to
+  1.675 ms, images bit-identical (`light_bench.gd --image-dir`).
+
+## 2026-11-27 (shadow receiver culling, G4)
+
+* **Added**: [receiver culling of directional shadow casters](/project/shadow-receiver-culling.md):
+  per-cascade light-space receiver masks from the final depth pre-pass
+  (4 x 4 pixel blocks) and visible transparent bounds; the GPU-path shadow
+  cull skips casters with no receiver behind them. Adaptive (masks only
+  while they cull at least 2^20 primitives). Same image in the new
+  `shadow_receivers` test. City bench with every cascade rendered per
+  frame: GPU frame 0.764 to 0.609 ms (street), 0.830 to 0.647 (rooftop);
+  neutral with the default far-cascade cache and in the valley.
+  Failed first versions: 16-pixel tiles from the slice start (nearly
+  nothing culled), a culled-fraction rule (lost 0.02 ms on few cheap casters).
+
+## 2026-11-27 (VRS on D3D12)
+
+* **Fixed**: [attachment VRS on D3D12](/project/d3d12-vrs-attachment.md):
+  the rate image was filed as a colour attachment and never bound, and the
+  driver's maximum texel size (8) made RD build 8 pixel tiles for a 16
+  pixel GPU tile. Both also in upstream. Adaptive VRS on D3D12 went from
+  27-39 dB (fails) to 47.5-47.9 dB at threshold 0.1, like Vulkan. The
+  adaptive kernel reduces with subgroup sums (two barriers instead of
+  eight) and has direct "VRS Adaptive" timestamps.
+
+## 2026-11-27 (VRS off by default)
+
+* **Changed**: `rendering/vrs/mode` defaults to Disabled (D042, the
+  maintainer's request). Measured: Adaptive costs 0.205 ms on D3D12 with
+  no opaque saving, and breaks even on Vulkan, in `light_bench`
+  ([adaptive VRS](/project/adaptive-vrs.md)).
+
+## 2026-11-27 (skinned crowd)
+
+* **Added**: [skinned crowd costs](/project/skinned-crowd-costs.md) and
+  `devtools/test/skin_bench.ps1`: GPU skinning already runs only for
+  culled-in instances; setup CPU is about 0.5 ms per 1000 characters,
+  whatever is in view. Bone AABBs are precomputed in skeleton space
+  (identical results; within noise end to end).
+
+## 2026-11-27 (cluster LOD off by default)
+
+* **Changed**: `rendering/geometry/cluster_lod/enabled` defaults to false
+  (D041, maintainer's request). The large-world test project turns it on.
+
+## 2026-11-27 (valley test after G1)
+
+* **Fixed**: the valley smoke (`forest_map.gd`) failed since the HZB
+  occlusion of render list meshes (G1, 2026-11-24): its "disabled" mode
+  left `mesh_occlusion/enabled` and `gpu_instances/occlusion` on, so the
+  HZB was still built. It now turns them off too. Passes on Vulkan, D3D12
+  and night.
+
+## 2026-11-27 (TLAS kept in static frames)
+
+* **Added**: [TLAS static skip](/project/tlas-static-skip.md): the TLAS is
+  built only when the instances changed or a BLAS was rebuilt or refit
+  (generation counter shared by all viewports). DDGI static interior AS
+  stage 0.094 to 0.007 ms. TLAS refit (roadmap G8) is not done: NVIDIA
+  recommends rebuilds.
+
+## 2026-11-27 (cluster render buffer, light bench)
+
+* **Added**: [cluster render buffer used size](/project/cluster-render-buffer-used-size.md):
+  the intermediate cluster buffer is laid out and cleared for the frame's
+  elements, not the limit; at `max_clustered_elements` 4096 and 128 lights
+  the GPU frame went from 0.583 to 0.309 ms (Vulkan). New bench
+  `devtools/test/light_bench.ps1` (`misc/light_bench_project`).
+
+## 2026-11-27 (lights over the cluster limit)
+
+* **Fixed**: [light cap](/project/light-cap-nearest.md): more visible omni,
+  spot or area lights than `max_clustered_elements` dropped the last ones
+  the cull listed (a near light could vanish); now the ones whose range is
+  nearest to the camera are kept, with a one-time warning. Test
+  `light_cap` (fails on the old code, passes on Vulkan and D3D12).
+
+## 2026-11-27 (cluster LOD in shadow passes)
+
+* **Added**: [shadow CLOD](/project/shadow-clod.md): shadow passes select
+  their own CLOD cut (error in shadow-map texels), one compute batch per
+  shadow batch, compact streams; settings `cluster_lod/shadows`,
+  `cluster_lod/shadow_error_texels`. `shadow_clod_bench`: shadow stage
+  0.86-0.93 to 0.08-0.10 ms, GPU frame 2.2-2.6x (Vulkan, D3D12). New
+  large-world test `shadow_clod`; `clod_raster` pins shadow CLOD off.
+* **Seen again**: [bench without the feature active](/mistakes/bench-without-the-feature-active.md):
+  the first bench read `RENDER_TIMESTAMP` names and got zeros; it now
+  reads direct `GPU Geometry Shadows` timestamps.
+
+## 2026-11-27 (compact CLOD command streams)
+
+* **Added**: [compact CLOD commands](/project/compact-clod-commands.md):
+  `RenderingDevice::draw_list_draw_indirect_count()` and
+  `SUPPORTS_DRAW_INDIRECT_COUNT` (Vulkan `drawIndirectCount`, D3D12
+  `ExecuteIndirect` count buffer); CLOD selection and HZB kernels append
+  only drawn groups. `hzb_bench` GPU frame 2.2-5.5x faster on Vulkan,
+  1.6-3.3x on D3D12; setting `rendering/geometry/cluster_lod/compact_commands`.
+* **Resolved**: [CLOD two-pass zero draws](/project/clod-two-pass-zero-draws.md).
+
+## 2026-11-27 (DDGI flicker since 0.10.1)
+
+* **Seen again**: [render graph finding](/ddgi/findings/render-graph-bounce-loss.md):
+  DDGI probes flicker in spots since 0.10.1 (`flicker_px` 8-16%, baseline
+  0.18%); `GODOT_RG_REORDER=0` or `GODOT_RG_FULL_BARRIERS=1` restore it.
+  Release editors 0.8.1 and 0.9.1 clean. Fixed with a timestamp fence
+  after `_ddgi_process()` (6 runs 0.19-0.26%, GPU cost unchanged); the
+  untracked access is still open. Smoke fails above 1% `flicker_px`.
+* **Added**: [sync points at labels](/successes/sync-point-at-labels.md).
+* **Mistake**: [bisected before reading the KB](/mistakes/bisected-before-reading-the-kb.md).
+* **Protocol**: a DDGI test run with `--frames` alone never quits; noted in
+  [the protocol](/tooling/ddgi-test-protocol.md).
+* **Smoke**: PhysX runs use `--disable-vsync`, and the PhysX example
+  project is imported on first run (a fresh clone failed on `class_name`
+  parse errors).
+
+## 2026-11-27 (stock 4.7.2 vs the fork)
+
+* **Added**: [stock compare](/project/stock-compare-2026-11.md):
+  `devtools/test/stock_compare.ps1`, `misc/stock_compare_project`
+  (game-level and physics benches on stock 4.7 API), results in
+  `docs/benchmarks/stock-compare.md`. Game levels 2.9-6.0x, instances
+  1.1-15.9x, scene runtime up to 19x at 100k, PhysX GPU 2.6-2.7x over
+  Jolt from 8k bodies, 2.1x slower at 2k; cold shader stall 10% longer.
+* **Mistakes**: [engine limit capped the workload](/mistakes/engine-limit-capped-the-workload.md),
+  [SDK build outside the developer shell](/mistakes/sdk-build-outside-the-dev-shell.md).
+* **Seen again**: [single-arg splat](/mistakes/powershell-single-arg-splat.md):
+  `-File ... -Suites a,b` arrived as one string; the runner now splits.
+
+## 2026-11-26 (O3DE Atom renderer research)
+
+* **Added**: [O3DE Atom renderer](/research/o3de-atom-renderer.md): frame
+  graph transient aliasing, depth-binned tile light culling, CPU
+  auto-instancing, job pipelining, shader variant fallback. Ideas
+  (draft): depth occupancy mask for the cluster builder, transient pool
+  for per-frame intermediates. Nothing measured.
+
+## 2026-11-26 (mesh shader research)
+
+* **Added**: [mesh shaders](/research/mesh-shaders.md): API limits,
+  vendor meshlet sizing, culling efficiency, platform coverage, state of
+  Godot PR 88934. Nothing measured; D002 unchanged.
+
 ## 2026-11-24 (built-in level streamer)
 
 * **Added**: [built-in level streamer](/project/level-streaming.md)
@@ -351,7 +1042,7 @@
 * Tools-only extension: copy-only 64/128/255/257/512 neighborhoods, independent
   output directory, automated allocation/capacity parity and embedded manifests.
 * Twelve sizes / eleven alternating process pairs pass contracts and checksum/
-  allocation checks. Small copies regress ~9–33% with close STL controls; 256+
+  allocation checks. Small copies regress ~9Ã¢â‚¬â€œ33% with close STL controls; 256+
   copies improve. Performance acceptance blocked despite existing 279-test
   correctness pass. No engine edit, threshold retuning or new engine-wide claim.
 * Corrected copy retained-byte reporting only in the untimed count binary;
@@ -424,7 +1115,7 @@
 * **Bench completed:** 24 cases, 11 alternating baseline/candidate pairs on Ryzen
   5 3600, MSVC C++17 `/O2 /MT`, no overlapping compiler load. Integer AHashMap hit
   8.76 -> 22.67 ns (2.59x slower), churn 2.64x slower; numeric hash-container live
-  allocations +50–57%. UTF-32 String-key lookup at 128 characters 182.54 ->
+  allocations +50Ã¢â‚¬â€œ57%. UTF-32 String-key lookup at 128 characters 182.54 ->
   111.56 ns; 64 KiB byte hash 19.74 -> 2.29 us. This is a microbenchmark, not a
   frame-time result. [Full conditions, p50/p95 and memory](/project/core-template-benchmarks.md).
 * **Correctness:** isolated production editor build passes. Fixed duplicate
@@ -930,8 +1621,8 @@
   bench show the counts.
 * **Validated**: new exact-count fixture (`statistics.tscn`) on Vulkan/D3D12,
   all large_world suites, dense-forest A/B, valley day/night and standard smoke.
-* **Finding**: CLOD draws 17k–95k triangles in the valley while the frame
-  submits 1.3–6.5 M primitives, mostly full-detail MultiMesh vegetation.
+* **Finding**: CLOD draws 17kÃ¢â‚¬â€œ95k triangles in the valley while the frame
+  submits 1.3Ã¢â‚¬â€œ6.5 M primitives, mostly full-detail MultiMesh vegetation.
 
 ## 2026-11-06 (skip GPU culling for fully visible MultiMeshes)
 
@@ -939,22 +1630,22 @@
   skip their three culling dispatches; never removes geometry.
 * **Validated**: large_world suites and dense-forest A/B (new fully visible view:
   identical pixels, no culling dispatch) on Vulkan/D3D12. Valley bench: culling
-  CPU overhead 0.1–0.18 ms lower where 112 of 172 patches were fully inside; no
+  CPU overhead 0.1Ã¢â‚¬â€œ0.18 ms lower where 112 of 172 patches were fully inside; no
   change in a view without such patches (noise about 0.1 ms).
 
 ## 2026-11-06 (CLOD multi-draw submission and valley benchmark)
 
 * **Measured first**: new `devtools/test/forest_bench.ps1` (three fixed valley
   views, four modes, two alternating rounds of 240 frames). Resident CLOD added
-  +0.17–0.31 ms render-thread CPU p50 over culling alone because it recorded one
+  +0.17Ã¢â‚¬â€œ0.31 ms render-thread CPU p50 over culling alone because it recorded one
   indirect call per group record.
 * **Implemented**: internal `RD::SUPPORTS_MULTI_DRAW_INDIRECT` (Vulkan feature
   bit, D3D12 true, Metal false); CLOD submits each surface's records in one call,
   with the per-record loop as fallback.
-* **Validated**: CLOD overhead now +0.02–0.06 ms on Vulkan and D3D12, GPU time
+* **Validated**: CLOD overhead now +0.02Ã¢â‚¬â€œ0.06 ms on Vulkan and D3D12, GPU time
   unchanged; large_world suites, dense-forest pixel A/B, valley day/night and
-  standard PhysX/PT/DDGI smoke pass. Also measured: GPU culling saves 0.17–0.36 ms
-  GPU but costs up to 0.29 ms CPU; HZB costs 0.03–0.13 ms GPU and saves nothing
+  standard PhysX/PT/DDGI smoke pass. Also measured: GPU culling saves 0.17Ã¢â‚¬â€œ0.36 ms
+  GPU but costs up to 0.29 ms CPU; HZB costs 0.03Ã¢â‚¬â€œ0.13 ms GPU and saves nothing
   in this scene.
 
 ## 2026-11-06 (visual valley smoke tests)

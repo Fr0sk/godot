@@ -11,9 +11,9 @@
 	</description>
 	<tutorials>
 		<link title="Project Settings">$DOCS_URL/tutorials/editor/project_settings.html</link>
-		<link title="3D Physics Tests Demo">https://godotengine.org/asset-library/asset/2747</link>
-		<link title="3D Platformer Demo">https://godotengine.org/asset-library/asset/2748</link>
-		<link title="Operating System Testing Demo">https://godotengine.org/asset-library/asset/2789</link>
+		<link title="3D Physics Tests Demo">https://store.godotengine.org/asset/godot-foundation/physics-tests-3d-demo/</link>
+		<link title="3D Platformer Demo">https://store.godotengine.org/asset/godot-foundation/platformer-3d-demo/</link>
+		<link title="Operating System Testing Demo">https://store.godotengine.org/asset/godot-foundation/operating-system-testing-demo/</link>
 	</tutorials>
 	<methods>
 		<method name="add_property_info">
@@ -3051,9 +3051,12 @@
 		<member name="rendering/environment/volumetric_fog/volume_size" type="int" setter="" getter="" default="64">
 			Base size used to determine size of froxel buffer in the camera X-axis and Y-axis. The final size is scaled by the aspect ratio of the screen, so actual values may differ from what is set. Set a larger size for more detailed fog, set a smaller size for better performance.
 		</member>
-		<member name="rendering/geometry/cluster_lod/enabled" type="bool" setter="" getter="" default="true">
+		<member name="rendering/geometry/cluster_lod/compact_commands" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the cluster LOD selection and its occlusion tests write indirect draw commands only for the groups they draw, and each pass draws them with a count the GPU wrote ([code]drawIndirectCount[/code] on Vulkan, a count buffer on Direct3D 12). If [code]false[/code], or where the device has no such draws, every group of every selected surface has a command, with zero instances when it is not drawn, and the GPU reads all of them in every pass. The image is the same either way; turn it off only to compare or to work around a driver problem. The Cluster LOD debug draw mode always uses one command per group. Takes effect on the next frame.
+		</member>
+		<member name="rendering/geometry/cluster_lod/enabled" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], Forward+ draws meshes that have cluster LOD data with cluster LOD: each frame a compute pass picks, per mesh, the coarsest groups of triangles whose simplification error stays below [member rendering/geometry/cluster_lod/error_pixels] on screen, and the depth and color passes draw only those groups with indirect draws. Distant parts of a large mesh then cost fewer triangles, without the visible jumps of whole-mesh LODs. If [code]false[/code], every mesh is drawn with its normal index buffer. Takes effect on the next frame.
-			A mesh gets cluster data from [method ArrayMesh.generate_cluster_lods], the [code]meshes/generate_cluster_lods[/code] scene import option, or [member MeshInstance3D.cluster_lod]. Shadows, ray tracing, reflection probes, mirrors and XR views keep the full mesh. Also drawn without cluster LOD: a mesh used by several [MeshInstance3D] nodes with the same material (they are drawn as one instanced draw), skinned meshes and meshes with blend shapes, [MultiMesh] and particles, transparent materials, shaders that use [code]vertex()[/code], [code]POSITION[/code], world coordinates or a custom transform, materials with a next pass, a mesh LOD other than the most detailed one, and double-precision builds. Each viewport draws at most 65536 groups and 4096 meshes with cluster LOD per frame; the rest are drawn normally. Use the [b]Cluster LOD[/b] debug draw mode ([constant Viewport.DEBUG_DRAW_CLUSTER_LOD]) to see which meshes use it.
+			A mesh gets cluster data from [method ArrayMesh.generate_cluster_lods], the [code]meshes/generate_cluster_lods[/code] scene import option, or [member MeshInstance3D.cluster_lod]. Shadow passes select their own groups (see [member rendering/geometry/cluster_lod/shadows]); ray tracing, reflection probes, mirrors and XR views keep the full mesh. Also drawn without cluster LOD: a mesh used by several [MeshInstance3D] nodes with the same material (they are drawn as one instanced draw), skinned meshes and meshes with blend shapes, [MultiMesh] and particles, transparent materials, shaders that use [code]vertex()[/code], [code]POSITION[/code], world coordinates or a custom transform, materials with a next pass, a mesh LOD other than the most detailed one, and double-precision builds. Each viewport draws at most 65536 groups and 4096 meshes with cluster LOD per frame; the rest are drawn normally. Use the [b]Cluster LOD[/b] debug draw mode ([constant Viewport.DEBUG_DRAW_CLUSTER_LOD]) to see which meshes use it.
 		</member>
 		<member name="rendering/geometry/cluster_lod/error_pixels" type="float" setter="" getter="" default="1.0">
 			The largest simplification error, in pixels on screen, that cluster LOD may show (see [member rendering/geometry/cluster_lod/enabled]). Higher values draw coarser groups and fewer triangles; [code]0.0[/code] always draws the most detailed groups. The error of a group is measured at its nearest point to the camera, and orthographic cameras use the same error at every distance. Takes effect on the next frame.
@@ -3066,6 +3069,12 @@
 		</member>
 		<member name="rendering/geometry/cluster_lod/occlusion_two_pass" type="bool" setter="" getter="" default="true">
 			Experimental. With [member rendering/geometry/cluster_lod/occlusion_enabled], the depth pre-pass first draws only the CLOD groups that were visible when last tested in this viewport. The depth pyramid is built from that depth, every selected group is tested against it, and groups that were occluded before but are visible now are drawn into depth before any effect reads it. Groups behind the first-pass depth are skipped in both depth and color, which saves depth work as well as shading. The history is only a scheduling hint: a wrong entry costs a second-pass draw, never a missing group. If [code]false[/code], every selected group is drawn into depth and only the color pass is reduced. Takes effect on the next frame.
+		</member>
+		<member name="rendering/geometry/cluster_lod/shadow_error_texels" type="float" setter="" getter="" default="1.0">
+			The largest simplification error, in texels of the shadow map, that cluster LOD may show in shadow passes (see [member rendering/geometry/cluster_lod/shadows]). Directional shadow cascades measure it at every distance with the cascade's texel size; spot and omni shadows measure it at the group's nearest point to the light. Higher values draw coarser shadow casters; [code]0.0[/code] always draws the most detailed groups. An error well below the shadow bias, as the default, does not change the shadows visibly. Takes effect on the next frame.
+		</member>
+		<member name="rendering/geometry/cluster_lod/shadows" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], shadow passes draw meshes with cluster LOD data with cluster LOD too: each directional cascade, spot light and omni cube face selects its own groups with the error bound [member rendering/geometry/cluster_lod/shadow_error_texels], so far or coarse shadow maps draw far fewer triangles. If [code]false[/code], shadow passes draw the full mesh (or its shadow mesh). Omni lights in dual-paraboloid mode always draw the full mesh. Only has an effect with [member rendering/geometry/cluster_lod/enabled]. Takes effect on the next frame.
 		</member>
 		<member name="rendering/geometry/cluster_lod/streaming/budget_mb" type="float" setter="" getter="" default="64.0">
 			Size of the shared GPU pool for streamed cluster LOD indices, in mebibytes (see [member rendering/geometry/cluster_lod/streaming/enabled]). Changing it rebuilds the pool and reloads the hierarchy roots; surfaces whose roots no longer fit use conventional rendering.
@@ -3199,6 +3208,9 @@
 		<member name="rendering/global_illumination/ddgi/adaptive_budget" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], DDGI stops spending its whole per-frame probe update budget once the probes' light has settled (the updated probes' light barely changes beyond their noise): each probe is then updated at its own rate, and a static scene costs less. The budget is used fully again when probes change, for four updates of every probe after a reset, and for 32 after a change of the directional lights or the background's energy. Probes still converging after other changes (moving lights, emissive objects) can lag a little: in a test interior, the indirect light ended 3% off after the sun halved, while DDGI cost 0.85 instead of 1.38 ms per frame once settled (1080p, RTX 3060, Medium). Has no effect with realtime updates.
 		</member>
+		<member name="rendering/global_illumination/ddgi/brightness_clamp" type="float" setter="" getter="" default="0.1">
+			Limits how far one probe update can change a probe's irradiance in a static scene, against flicker. When an update's brightness differs from the stored value by more than this threshold (measured in a gamma 5 space, as in RTXGI), the update moves the value only a quarter as far. Light changes the probes detect, new probes and moved geometry are not limited. Used only when [member rendering/global_illumination/ddgi/quality] is Low or Custom; Medium and higher are steady without it. [code]0[/code] turns it off.
+		</member>
 		<member name="rendering/global_illumination/ddgi/emissive_lights" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], emissive [StandardMaterial3D] surfaces light their surroundings directly: each pixel gets their light as from a sphere light, with a ray traced shadow, and the probes only carry the light they reflect. This gives smooth, correctly falling off light from small bright emitters instead of noisy, blocky spots at the probe spacing, and no light through walls. If [code]false[/code], the probes see emitters directly, as before. Needs ray queries; not used for baked-only probes (bakes keep the emitters' light in the probes). Emission textures and custom shaders are not taken into account for the direct light.
 		</member>
@@ -3210,7 +3222,7 @@
 		</member>
 		<member name="rendering/global_illumination/ddgi/quality" type="int" setter="" getter="" default="1">
 			The DDGI workload. Each preset sets the rays per probe, the probes traced per frame and the probe map resolutions:
-			- Low: 64 rays, 1024 probes per frame, 6x6 irradiance, 12x12 distance.
+			- Low: 128 rays, 512 probes per frame, 6x6 irradiance, 12x12 distance. As steady as Medium, but slower to follow light changes.
 			- Medium: 128 rays, 2048 probes per frame, 6x6 irradiance, 14x14 distance.
 			- High: 192 rays, 4096 probes per frame, 8x8 irradiance, 14x14 distance.
 			- Ultra: 256 rays, 8192 probes per frame, 8x8 irradiance, 16x16 distance.
@@ -3223,6 +3235,69 @@
 		<member name="rendering/global_illumination/gi/use_half_resolution" type="bool" setter="" getter="" default="false" keywords="size">
 			If [code]true[/code], renders [VoxelGI] and SDFGI ([member Environment.sdfgi_enabled]) buffers at halved resolution (e.g. 960×540 when the viewport size is 1920×1080). This improves performance significantly when VoxelGI or SDFGI is enabled, at the cost of artifacts that may be visible on polygon edges. The loss in quality becomes less noticeable as the viewport resolution increases. [LightmapGI] rendering is not affected by this setting.
 			[b]Note:[/b] This property is only read when the project starts. To set half-resolution GI at run-time, call [method RenderingServer.gi_set_use_half_resolution] instead.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/adaptive_quality" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/global_illumination/osc_gi/gpu_time_budget_ms] is above [code]0[/code], OSC-GI measures its own GPU time and lowers how many cache entries it updates per frame (down to a quarter) while it is over the budget, and raises it again when there is room. It changes slowly, so quality does not jump from frame to frame; fewer updates mean slower reaction to light changes, not a lower resolution.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_cache_lifetime_frames" type="int" setter="" getter="" default="64">
+			Frames a cache block may go unused before it is freed. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_cache_memory_budget_mib" type="int" setter="" getter="" default="192">
+			Upper bound of the cache memory in MiB. When full, the least recently used blocks are freed. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_diffuse_history" type="int" setter="" getter="" default="8">
+			Most frames of temporal accumulation for diffuse light. Lower values follow light changes faster but are noisier. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_gi_distance" type="float" setter="" getter="" default="100.0">
+			Distance from the camera, in meters, within which cache entries are created. Beyond it, the world-space fallback or the environment provides indirect light. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_invalidation_sensitivity" type="float" setter="" getter="" default="1.0">
+			How strongly light and geometry changes shorten the temporal history of the cache entries they affect. [code]0[/code] never shortens it. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_primary_mip_bias" type="float" setter="" getter="" default="2.5">
+			Size of the cache entries on visible surfaces relative to the screen: an entry covers about 2 to the power of this value pixels per side. Lower is sharper and costs more. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_reflection_roughness_threshold" type="float" setter="" getter="" default="0.2">
+			Below this roughness, reflections trace dedicated rays (when [member rendering/global_illumination/osc_gi/sharp_reflections] is on); above it, they are taken from the cached light at the surface. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_secondary_rays" type="int" setter="" getter="" default="32">
+			Rays traced per updated cache entry on surfaces that rays hit, to gather bounce light. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_secondary_surface_size" type="float" setter="" getter="" default="0.3">
+			Side length, in meters, of a cache entry on surfaces that rays hit. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/custom_spatial_filter_radius" type="int" setter="" getter="" default="2">
+			Radius, in cache entries, of the spatial filter that smooths the caches within each surface island. Used only with the Custom quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/debug_view" type="int" setter="" getter="" default="0">
+			Shows OSC-GI's cache layout instead of its indirect light: [b]Islands[/b] colors each surface island, [b]Cache Entries[/b] colors each cache entry (dark where none could be allocated). Red marks pixels whose surface the ray tracing scene does not contain; magenta marks surfaces without islands yet. [b]Direct Light Only[/b] and [b]Single Bounce[/b] limit the light OSC-GI computes. [b]World Grid Hits[/b] lights every ray hit from the world grid instead of the on-surface cache, as a tracer without triangle hits (distance fields) would; it measures what software tracing would cost in image quality.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/diffuse" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], OSC-GI provides diffuse indirect light.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/emissive_lighting" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], emissive materials light their surroundings through OSC-GI.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], OSC-GI (on-surface radiance cache global illumination) is used where it is supported: Forward+ on Vulkan with ray queries. Elsewhere the other global illumination methods are used. The [Environment] also needs [member Environment.osc_gi_enabled]. [b]Note:[/b] OSC-GI is in development.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/foliage_world_grid" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], alpha-tested surfaces (leaves, grass cards, cutout fences; not refractive glass) get their indirect light from OSC-GI's coarse world-space cache instead of their own surface cache entries. In a dense forest this takes about a third of the cache memory and half of OSC-GI's GPU time, but foliage gets coarser and brighter light (shadowed leaves share the light of sunlit ones nearby). Needs [member rendering/global_illumination/osc_gi/world_space_fallback].
+		</member>
+		<member name="rendering/global_illumination/osc_gi/glossy_reflections" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], rough and moderately glossy surfaces take their reflections from OSC-GI's cached light. The Low quality turns this off.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/gpu_time_budget_ms" type="float" setter="" getter="" default="0.0">
+			GPU time per frame that OSC-GI aims to stay within, in milliseconds. [code]0[/code] means no time target: only the ray and update budgets of the quality apply.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/quality" type="int" setter="" getter="" default="1">
+			Quality preset of OSC-GI: Low, Medium, High, Ultra, or Custom, which uses the [code]custom_*[/code] settings. Higher presets use smaller cache entries, more rays, more memory and reach farther.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/sharp_reflections" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], smooth surfaces trace dedicated reflection rays that read OSC-GI's cached light where they hit. Used by the High, Ultra and Custom qualities.
+		</member>
+		<member name="rendering/global_illumination/osc_gi/world_space_fallback" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a coarse world-space light cache answers where no surface cache entry exists yet, beyond the GI distance, and on fine geometry such as foliage.
 		</member>
 		<member name="rendering/global_illumination/reflections/ddgi_overrides_probe_ambient" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], surfaces that DDGI covers keep the DDGI indirect light inside a [ReflectionProbe] whose [member ReflectionProbe.ambient_mode] is Environment, instead of the probe's blurred cubemap. DDGI follows light changes and is occluded per probe, so this keeps interiors dark where they are dark. If [code]false[/code], the probe's ambient light replaces DDGI inside the probe, as it replaces SDFGI and VoxelGI. Has no effect without DDGI. Forward+ only.
@@ -3344,7 +3419,7 @@
 			If [code]true[/code], screen-space contact shadows are enabled. These catch small-scale shadows that shadow maps miss, such as foliage, crevices, and the contact points where objects meet surfaces. Contact shadows are also cast by objects that have their [member GeometryInstance3D.cast_shadow] property set to [constant GeometryInstance3D.SHADOW_CASTING_SETTING_OFF], which can be useful for performance reasons.
 			[b]Note:[/b] Only objects visible on screen can cast screen-space contact shadows. Objects outside the viewport, occluded by other geometry, or using the [member GeometryInstance3D.cast_shadow] property set to [constant GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY] will not contribute.
 			[b]Note:[/b] Screen-space contact shadows are only supported in the Forward+ renderer, not Mobile or Compatibility.
-			[b]Note:[/b] Screen-space contact shadows only affect [DirectionalLight3D] nodes that have shadows enabled. The [DirectionalLight3D] node must also have [member Light3D.shadow_contact_shadows_allow] set to [code]true[/code].
+			[b]Note:[/b] Screen-space contact shadows only affect lights that have shadows enabled and [member Light3D.shadow_contact_shadows_allow] set to [code]true[/code]. Every such [DirectionalLight3D] gets them; of the [OmniLight3D], [SpotLight3D] and [AreaLight3D] nodes, the 8 whose range is nearest to the camera do. Each light costs one screen-space pass.
 		</member>
 		<member name="rendering/lights_and_shadows/contact_shadow/shadow_length" type="int" setter="" getter="" default="1">
 			Controls the maximum distance contact shadows can be cast from their caster. Higher settings sample further along the shadow ray, at a moderate performance cost. Note that the effective maximum distance depends on the distance between the camera and object, as well as the 3D rendering resolution (determined by the viewport resolution multiplied by [member rendering/scaling_3d/scale]).
@@ -3357,6 +3432,9 @@
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascade_update_interval" type="int" setter="" getter="" default="4">
 			How often the far cascades of a [DirectionalLight3D]'s shadow are rendered, in frames. With [constant DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS], the last cascade is rendered every this many frames and the third every half as many; with [constant DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS], the second cascade every half as many. The nearer cascades are rendered every frame. A cached cascade covers a 10% margin around the camera's view, and is rendered again early whenever the view no longer fits inside it, or when the light turns, changes, or the shadow atlas is resized. It works with the Forward+ and Mobile renderers. Moving objects in the far cascades update their shadows less often. [code]1[/code] renders every cascade every frame.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/receiver_culling" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Forward+ renderer skips casters in a [DirectionalLight3D]'s shadow cascades whose shadow cannot fall on anything the camera sees: a coarse map of the visible surfaces, built from the camera's depth before the shadows are rendered, is tested against each caster's bounds. Only casters drawn with GPU culling ([member rendering/geometry/gpu_instances/enabled]) are tested, and only in cascades rendered every frame (not those kept by [member rendering/lights_and_shadows/directional_shadow/far_cascade_update_interval]). It needs the depth pyramid of the GPU occlusion culling. The test is conservative: shadows look the same with it on or off. It is adaptive: while the culled casters add up to fewer than about a million triangles, the coarse map is not built, and every 30 frames it is tried again. It helps most where buildings or terrain hide much of the world, with [member rendering/lights_and_shadows/directional_shadow/far_cascade_update_interval] set to [code]1[/code].
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/size" type="int" setter="" getter="" default="4096">
 			The directional shadow's size in pixels. Higher values will result in sharper shadows, at the cost of performance. The value is rounded up to the nearest power of 2.
@@ -3413,9 +3491,15 @@
 			Enables the use of physically based units for light sources. Physically based units tend to be much larger than the arbitrary units used by Godot, but they can be used to match lighting within Godot to real-world lighting. Due to the large dynamic range of lighting conditions present in nature, Godot bakes exposure into the various lighting quantities before rendering. Most light sources bake exposure automatically at run time based on the active [CameraAttributes] resource, but [LightmapGI] and [VoxelGI] require a [CameraAttributes] resource to be set at bake time to reduce the dynamic range. At run time, Godot will automatically reconcile the baked exposure with the active exposure to ensure lighting remains consistent.
 		</member>
 		<member name="rendering/limits/cluster_builder/max_clustered_elements" type="float" setter="" getter="" default="512">
-			The maximum number of clustered elements ([OmniLight3D] + [SpotLight3D] + [Decal] + [ReflectionProbe]) that can be rendered at once in the camera view. If there are more clustered elements present in the camera view, some of them will not be rendered (leading to pop-in during camera movement). Enabling distance fade on lights and decals ([member Light3D.distance_fade_enabled], [member Decal.distance_fade_enabled]) can help avoid reaching this limit.
+			The maximum number of clustered elements ([OmniLight3D] + [SpotLight3D] + [Decal] + [ReflectionProbe]) that can be rendered at once in the camera view. If there are more clustered elements present in the camera view, some of them will not be rendered (leading to pop-in during camera movement). Of the omni, spot and area lights, each type keeps the lights whose range is nearest to the camera, and a warning is printed once. Enabling distance fade on lights and decals ([member Light3D.distance_fade_enabled], [member Decal.distance_fade_enabled]) can help avoid reaching this limit.
 			Decreasing this value may improve GPU performance on certain setups, even if the maximum number of clustered elements is never reached in the project.
 			[b]Note:[/b] This setting is only effective when using the Forward+ rendering method, not Mobile and Compatibility.
+		</member>
+		<member name="rendering/limits/forward_renderer/threaded_render_lists" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Forward+ renderer fills large render lists and their instance data on worker threads. Lists with fewer than 4096 instances or elements are always filled on the render thread. The lists are the same either way; turn this off only to compare or to rule it out while debugging.
+		</member>
+		<member name="rendering/limits/forward_renderer/threaded_render_lists_validate" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], every render list filled on worker threads is filled again on the render thread and compared, and an error is printed if they differ. This costs about as much again as filling the lists, and only works in debug and editor builds.
 		</member>
 		<member name="rendering/limits/global_shader_variables/buffer_size" type="int" setter="" getter="" default="65536">
 			The maximum number of uniforms that can be used by the global shader uniform buffer. Each item takes up one slot. In other words, a single uniform float and a uniform vec4 will take the same amount of space in the buffer.
@@ -3478,6 +3562,9 @@
 		<member name="rendering/pathtracing/deformed_mesh_cache_ttl_frames" type="int" setter="" getter="" default="60">
 			Number of frames a skinned or vertex-displaced deformed-mesh BLAS is kept alive in the path tracer cache after its last visible frame. Once this threshold is exceeded the BLAS and its associated buffers are freed. Increase this value if deformed meshes flicker back into view after brief occlusion; decrease it to reclaim GPU memory sooner.
 			[b]Note:[/b] Requires a restart to take effect.
+		</member>
+		<member name="rendering/pathtracing/max_diffuse_bounces" type="int" setter="" getter="" default="2">
+			Most diffuse bounces of a path (1 to 8), on top of [member Environment.pathtracing_max_bounces]. Paths end after this many diffuse bounces even when more bounces are allowed: [code]2[/code] keeps path tracing fast but misses the light of later bounces, so interiors come out darker than they are. Raise it for converged reference images.
 		</member>
 		<member name="rendering/pathtracing/multimesh_blas_cache_ttl_frames" type="int" setter="" getter="" default="3600">
 			Number of frames a merged MultiMesh BLAS is kept alive in the path tracer cache after its last visible frame. At 60 fps, the default of 3600 corresponds to approximately one minute. Once this threshold is exceeded the BLAS and all merged vertex, attribute, and index buffers are freed. Decrease this value to reclaim GPU memory when MultiMeshes disappear from the scene.
@@ -3676,6 +3763,9 @@
 			Scales the 3D render buffer based on the viewport size uses an image filter specified in [member rendering/scaling_3d/mode] to scale the output image to the full viewport size. Values lower than [code]1.0[/code] can be used to speed up 3D rendering at the cost of quality (undersampling). Values greater than [code]1.0[/code] are only valid for bilinear mode and can be used to improve 3D rendering quality at a high performance cost (supersampling). See also [member rendering/anti_aliasing/quality/msaa_3d] for multi-sample antialiasing, which is significantly cheaper but only smooths the edges of polygons.
 			[b]Note:[/b] When using the [b]Nearest[/b] scaling mode, to avoid uneven pixel scaling, it's highly recommended to use a value equal to an integer divisor with a dividend of [code]1[/code]. For example, it's best to use a scale of [code]0.5[/code] (1/2), [code]0.3333[/code] (1/3), [code]0.25[/code] (1/4), [code]0.2[/code] (1/5), and so on.
 		</member>
+		<member name="rendering/shader_compiler/low_priority_ubershaders" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Forward+ renderer compiles the ubershader pipelines of surfaces created at run time in the [WorkerThreadPool]'s low-priority queue, which uses only part of its threads. The pipelines a frame waits for are then compiled sooner: in a test that added 120 new materials in one frame with no shader cache, that frame took about 21 s instead of 31 to 42 s. The ubershaders take minutes to finish in the background, and until a surface's ubershader is ready, every new variant of that surface (for example when it enters a light with soft shadows) makes a frame wait briefly for the variant's specialized pipeline. Scenes loaded with [ResourceLoader] still compile their ubershaders during the load at high priority. With a filled shader cache this setting has little effect.
+		</member>
 		<member name="rendering/shader_compiler/shader_cache/compress" type="bool" setter="" getter="" default="true">
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/enabled" type="bool" setter="" getter="" default="true">
@@ -3815,8 +3905,8 @@
 		<member name="rendering/vrs/adaptive_threshold" type="float" setter="" getter="" default="0.1">
 			How large a difference between neighboring pixels the [b]Adaptive[/b] Variable Rate Shading mode (see [member Viewport.vrs_mode]) accepts before it shades at a lower rate, relative to the brightness of the area. Higher values shade more of the screen at lower rates (faster, less detail); [code]0.0[/code] keeps full rate everywhere. Read every frame.
 		</member>
-		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="3">
-			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values. Defaults to [b]Adaptive[/b] in this build: the GPU lowers the shading rate where the previous frame shows no visible detail (see [member rendering/vrs/adaptive_threshold]); set [b]Disabled[/b] to shade every pixel. GPUs without attachment VRS ignore it.
+		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="0">
+			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values. [b]Adaptive[/b] lowers the shading rate where the previous frame shows no visible detail (see [member rendering/vrs/adaptive_threshold]). GPUs without attachment VRS ignore it.
 		</member>
 		<member name="rendering/vrs/texture" type="String" setter="" getter="" default="&quot;&quot;">
 			If [member rendering/vrs/mode] is set to [b]Texture[/b], this is the path to default texture loaded as the VRS image.

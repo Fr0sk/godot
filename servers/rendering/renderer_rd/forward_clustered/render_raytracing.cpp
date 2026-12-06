@@ -548,6 +548,7 @@ void RenderRaytracing::prepare_frame() {
 	instance_masks.clear();
 	sbt_offsets.clear();
 	geometry_data.clear();
+	geometry_sources.clear();
 	material_data.clear();
 	motion_indices.clear();
 	motion_transforms.clear();
@@ -2031,12 +2032,14 @@ void RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, c
 	for (const RID &blas_rid : p_dirty_blas_list) {
 		if (blas_rid.is_valid()) {
 			RD::get_singleton()->blas_build(blas_rid);
+			blas_generation++;
 		}
 	}
 
 	for (const RID &blas_rid : p_dirty_blas_update_list) {
 		if (blas_rid.is_valid()) {
 			RD::get_singleton()->blas_update(blas_rid);
+			blas_generation++;
 		}
 	}
 
@@ -2050,6 +2053,7 @@ void RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, c
 		p_state->tlas_max_instances = needed * 2;
 		p_state->tlas = RD::get_singleton()->tlas_create(p_state->tlas_max_instances, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
 		RD::get_singleton()->set_resource_name(p_state->tlas, "RT TLAS");
+		p_state->tlas_blas_generation = 0;
 	}
 
 	LocalVector<RD::AccelerationStructureInstance> instances;
@@ -2065,7 +2069,22 @@ void RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, c
 		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off));
 	}
 
+	// A static frame (same instances, no BLAS built or refit anywhere since)
+	// keeps the TLAS it has: the build is most of the acceleration structure
+	// time of a still scene.
+	bool unchanged = p_state->tlas_blas_generation == blas_generation && p_state->tlas_instances.size() == instances.size();
+	for (uint32_t i = 0; unchanged && i < instances.size(); i++) {
+		const RD::AccelerationStructureInstance &a = instances[i];
+		const RD::AccelerationStructureInstance &b = p_state->tlas_instances[i];
+		unchanged = a.blas == b.blas && a.transform == b.transform && a.id == b.id && a.mask == b.mask && a.hit_sbt_range == b.hit_sbt_range && uint32_t(a.flags) == uint32_t(b.flags);
+	}
+	if (unchanged) {
+		return;
+	}
+
 	RD::get_singleton()->tlas_build(p_state->tlas, instances);
+	p_state->tlas_instances = instances;
+	p_state->tlas_blas_generation = blas_generation;
 }
 
 void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
@@ -2090,9 +2109,14 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 
 	// Double-sided instances report back faces as real surfaces. DDGI probe
 	// rays treat every other back face hit as "the probe is inside geometry".
+	non_opaque_instance_count = 0;
 	for (uint32_t i = 0; i < instance_flags.size() && i < geometry_data.size(); i++) {
 		if (instance_flags[i] & RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT) {
 			geometry_data[i].flags |= RT_GEOM_FLAG_DOUBLE_SIDED;
+		}
+		if (!(instance_flags[i] & RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT)) {
+			geometry_data[i].flags |= RT_GEOM_FLAG_ALPHA_TESTED;
+			non_opaque_instance_count++;
 		}
 	}
 
@@ -2628,6 +2652,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				geom.aabb_size_y = (float)ps->culling_aabb.size.y;
 				geom.aabb_size_z = (float)ps->culling_aabb.size.z;
 				geometry_data.push_back(geom);
+				geometry_sources.push_back(RenderGIRaytracingSceneRD::GeometrySource()); // Procedural: no surface.
 
 				if (inst->transform_status == RenderForwardClustered::GeometryInstanceForwardClustered::TransformStatus::MOVED) {
 					motion_indices.push_back((int32_t)motion_transforms.size());
@@ -2849,6 +2874,16 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 
 			blass.push_back(surf_data->blas);
 			geometry_data.push_back(surf_data->geometry);
+			{
+				RenderGIRaytracingSceneRD::GeometrySource source;
+				source.instance_serial = surf->owner->serial;
+				source.mesh = surf->owner->data->base;
+				source.surface = surf->surface_index;
+				const Vector3 scale = surf->owner->transform.basis.get_scale_abs();
+				source.world_scale = MAX(scale.x, MAX(scale.y, scale.z));
+				source.moved = inst->transform_status == RenderForwardClustered::GeometryInstanceForwardClustered::TransformStatus::MOVED;
+				geometry_sources.push_back(source);
+			}
 
 			if (inst->transform_status == RenderForwardClustered::GeometryInstanceForwardClustered::TransformStatus::MOVED) {
 				motion_indices.push_back((int32_t)motion_transforms.size());
@@ -3019,6 +3054,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			blass.push_back(merged_sd.blas);
 			blas_transforms.push_back(pending.instance_transform);
 			geometry_data.push_back(merged_sd.geometry);
+			geometry_sources.push_back(RenderGIRaytracingSceneRD::GeometrySource()); // MultiMesh: not cached yet.
 			const bool hg_pending = _rt_hit_group_pending(pending.mat_data, rt_shader_singleton, p_rt_flags);
 			sbt_offsets.push_back(hg_pending ? 0u : pending.mat_data->rt_sbt_offset);
 			material_data.push_back(hg_pending ? _rt_pending_material(pending.mat_data->data) : pending.mat_data->data);
@@ -3078,6 +3114,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				blass.push_back(surf_data->blas);
 				blas_transforms.push_back(final_transform);
 				geometry_data.push_back(surf_data->geometry);
+				geometry_sources.push_back(RenderGIRaytracingSceneRD::GeometrySource()); // MultiMesh instance: not cached yet.
 				const bool hg_pending = _rt_hit_group_pending(pending.mat_data, rt_shader_singleton, p_rt_flags);
 				sbt_offsets.push_back(hg_pending ? 0u : pending.mat_data->rt_sbt_offset);
 				material_data.push_back(hg_pending ? _rt_pending_material(pending.mat_data->data) : pending.mat_data->data);
@@ -3642,6 +3679,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SAMPLE_COUNT] = (float)env_storage->environment_get_pathtracing_samples_per_pixel(env);
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MAX_BOUNCES] = (float)env_storage->environment_get_pathtracing_max_bounces(env);
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DENOISER] = (float)(int)env_storage->environment_get_pathtracing_denoiser(env);
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MAX_DIFFUSE_BOUNCES] = (float)CLAMP(GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_diffuse_bounces"), 1, 8);
 		}
 
 		if (rb && rb->has_custom_data(RB_SCOPE_FOG)) {

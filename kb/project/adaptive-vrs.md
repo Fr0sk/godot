@@ -10,10 +10,17 @@ generated: { by: claude-opus-5-5, at: 2026-11-24T00:00:00Z }
 # What
 
 `Viewport.VRS_ADAPTIVE` / `RenderingServer.VIEWPORT_VRS_ADAPTIVE`, threshold
-`rendering/vrs/adaptive_threshold` (0.1). `rendering/vrs/mode` defaults to
-Adaptive (3) in this build, so the main viewport uses it; SubViewports keep
-their own `vrs_mode` (Disabled by default). GPUs without attachment VRS
-ignore it.
+`rendering/vrs/adaptive_threshold` (0.1). `rendering/vrs/mode` defaulted to
+Adaptive (3) in this build from 2026-11-24; since 2026-11-27 it is Disabled
+again (D042), so a project opts in. SubViewports keep their own `vrs_mode`
+(Disabled by default). GPUs without attachment VRS ignore it.
+
+2026-11-27, `light_bench` at 1080p on an RTX 5070, GPU frame with Adaptive
+against Disabled: Vulkan 0.243 against 0.238 ms with no lights (the opaque
+pass 0.036 against 0.095 ms); D3D12 0.433 against 0.228 ms, with the same
+opaque pass time either way. Cause: two D3D12 driver bugs, fixed the same
+day ([d3d12-vrs-attachment](/project/d3d12-vrs-attachment.md)); D3D12 now
+matches Vulkan quality.
 
 # How
 
@@ -54,6 +61,11 @@ Rates depend on the previous frame, so images are history-dependent like
 TAA. Fixtures that compare captures pixel for pixel pin
 `vrs_mode = VRS_DISABLED` (`hzb_two_pass`, `multimesh_occlusion`,
 `clod_raster`). The DDGI flicker measure is unchanged (0.00% pixels).
+Note (2026-11-27): that figure doesn't match the interior flicker test of
+the same period, which gave 8-16% with and without VRS because of a render
+graph hazard (fixed since; see
+[render-graph-bounce-loss](/ddgi/findings/render-graph-bounce-loss.md)).
+It was probably a shorter run; treat it as unverified.
 
 # Not done
 

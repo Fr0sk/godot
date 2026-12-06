@@ -34,7 +34,10 @@ if ($custom -notmatch '^\d+\.\d+\.\d+$') { throw "CUSTOM_VERSION must be MAJOR.M
 $versionPy = Get-Content (Join-Path $root "version.py") -Raw
 $godotMajor = [regex]::Match($versionPy, '(?m)^major = (\d+)').Groups[1].Value
 $godotMinor = [regex]::Match($versionPy, '(?m)^minor = (\d+)').Groups[1].Value
-$godotStatus = [regex]::Match($versionPy, '(?m)^status = "(\w+)"').Groups[1].Value
+$godotStatus = [regex]::Match($versionPy, '(?m)^status = "([^"]+)"').Groups[1].Value
+# This build may carry a fork marker after the status (for example
+# "rc.reginleif"); release names use the upstream part only.
+$godotStatus = $godotStatus.Split('.')[0]
 $tag = "godot$godotMajor.$godotMinor-$godotStatus-diginaat-physx-v$custom"
 $variant = if ($WithNvidiaRuntime) { "_with-nvidia-runtime_PRIVATE" } else { "" }
 $flavorSuffix = if ($Mono) { "_mono" } else { "" }

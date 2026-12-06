@@ -54,6 +54,12 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) = 0;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) = 0;
+	// Whether up to p_max_count instances may call
+	// RenderGeometryInstance::set_transform_concurrent() on worker threads
+	// until geometry_instances_end_concurrent_transforms(). A renderer that
+	// returns false gets set_transform() on one thread instead.
+	virtual bool geometry_instances_begin_concurrent_transforms(uint32_t p_max_count) { return false; }
+	virtual void geometry_instances_end_concurrent_transforms() {}
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
 
 	/* Lights matched up to Geometry Instances */
@@ -144,6 +150,10 @@ public:
 	float environment_get_white(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 	void environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast);
 	float environment_get_tonemap_agx_contrast(RID p_env) const;
+	void environment_set_tonemap_piecewise(RID p_env, float p_toe_strength, float p_toe_length, float p_shoulder_strength, float p_shoulder_length, float p_shoulder_angle);
+	void environment_set_atmosphere(RID p_env, bool p_enable, float p_planet_radius, float p_height, const Vector3 &p_rayleigh_scattering, float p_rayleigh_scale_height, const Vector3 &p_mie_scattering, const Vector3 &p_mie_absorption, float p_mie_scale_height, float p_mie_anisotropy, const Vector3 &p_ozone_absorption, const Color &p_ground_albedo, bool p_sun_transmittance);
+	bool environment_get_atmosphere_enabled(RID p_env) const;
+	const RendererEnvironmentStorage::AtmosphereSettings *environment_get_atmosphere(RID p_env) const;
 	RendererEnvironmentStorage::TonemapParameters environment_get_tonemap_parameters(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 
 	// Fog
@@ -268,6 +278,11 @@ public:
 	void environment_set_ddgi_realtime_updates(RID p_env, bool p_enable);
 	void environment_set_ddgi_baked_data(RID p_env, int p_mode, const Dictionary &p_data);
 	bool environment_get_ddgi_enabled(RID p_env) const;
+
+	// OSC-GI (modules/osc_gi)
+	void environment_set_osc_gi_enabled(RID p_env, bool p_enable);
+	bool environment_get_osc_gi_enabled(RID p_env) const;
+
 	/// True when DDGI only samples baked probes in this environment (no ray tracing needed).
 	bool environment_get_ddgi_baked_only(RID p_env) const;
 	/// The DDGI probes of a viewport's render buffers (see DDGIProbeData), or an empty dictionary.
@@ -313,6 +328,13 @@ public:
 		// apart like the camera's (set_gpu_instance_view).
 		PagedArray<RenderGeometryInstance *> gpu_instances;
 		LocalVector<uint32_t> gpu_slots;
+		// Directional cascade rendered for this frame only: the camera's view
+		// distances its receivers lie between (the shader picks the cascade by
+		// view depth). The renderer may skip casters whose shadow reaches no
+		// receiver the camera sees there. Far 0: no such range (positional
+		// lights, far cascades kept for later frames).
+		float camera_receiver_near = 0.0;
+		float camera_receiver_far = 0.0;
 	};
 
 	struct RenderSDFGIData {

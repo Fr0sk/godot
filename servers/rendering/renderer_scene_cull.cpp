@@ -51,6 +51,28 @@
 #include "core/os/os.h"
 #endif
 
+// AABB::quantize() for a power-of-two unit, as _update_instance() uses it
+// for moving instances. There x - floor(x / unit) * unit equals
+// Math::fposmodp(x, unit) exactly (scaling by a power of two and floor are
+// exact; the subtraction gives the same real number as fposmodp's fmod
+// plus unit), without the CRT's fmodf, which was 15% of _update_instance()
+// with six calls per moving instance. Tiny units (where x / unit could
+// overflow) take AABB::quantize().
+static _FORCE_INLINE_ void _aabb_quantize_pow2(AABB &r_aabb, real_t p_unit) {
+	if (unlikely(!(p_unit >= real_t(CMP_EPSILON)))) {
+		r_aabb.quantize(p_unit);
+		return;
+	}
+	const real_t inv_unit = real_t(1.0) / p_unit; // Exact: p_unit is a power of two.
+	Vector3 end = r_aabb.position + r_aabb.size;
+	for (int axis = 0; axis < 3; axis++) {
+		const real_t start = r_aabb.position[axis];
+		r_aabb.position[axis] = start - (start - Math::floor(start * inv_unit) * p_unit);
+		end[axis] = end[axis] - (end[axis] - Math::floor(end[axis] * inv_unit) * p_unit) + p_unit;
+	}
+	r_aabb.size = end - r_aabb.position;
+}
+
 /* HALTON SEQUENCE */
 
 #ifndef _3D_DISABLED
@@ -661,11 +683,12 @@ void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_upda
 		p_instance->update_dependencies = true;
 	}
 
-	if (p_instance->update_item.in_list()) {
+	if (p_instance->update_queued) {
 		return;
 	}
 
-	_instance_update_list.add(&p_instance->update_item);
+	p_instance->update_queued = true;
+	_instance_update_rids.push_back(p_instance->self);
 }
 
 RID RendererSceneCull::instance_allocate() {
@@ -1119,8 +1142,11 @@ void RendererSceneCull::instance_geometry_set_transparency(RID p_instance, float
 void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D &p_transform) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
+	_instance_set_transform(instance, p_transform);
+}
 
-	if (instance->transform == p_transform) {
+void RendererSceneCull::_instance_set_transform(Instance *p_instance, const Transform3D &p_transform) {
+	if (p_instance->transform == p_transform) {
 		return; // Must be checked to avoid worst evil.
 	}
 
@@ -1132,10 +1158,25 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 	}
 
 #endif
-	instance->transform = p_transform;
+	p_instance->transform = p_transform;
 	// The local AABB does not depend on the transform: no AABB update (a mesh
 	// storage lookup per moved instance).
-	_instance_queue_update(instance, false);
+	_instance_queue_update(p_instance, false);
+}
+
+void RendererSceneCull::instances_set_transforms(const RID *p_instances, const Transform3D *p_transforms, uint32_t p_count) {
+	// Each move reads the instance's hot block (a cache miss in a large
+	// scene): ask for the one some places ahead so the misses overlap.
+	constexpr uint32_t PREFETCH_AHEAD = 8;
+	for (uint32_t i = 0; i < p_count; i++) {
+		if (i + PREFETCH_AHEAD < p_count) {
+			instance_owner.prefetch(p_instances[i + PREFETCH_AHEAD], INSTANCE_HOT_BYTES);
+		}
+		Instance *instance = instance_owner.get_or_null(p_instances[i]);
+		if (instance) { // Freed since it was queued: nothing to move.
+			_instance_set_transform(instance, p_transforms[i]);
+		}
+	}
 }
 
 void RendererSceneCull::instance_attach_object_instance_id(RID p_instance, ObjectID p_id) {
@@ -1149,7 +1190,7 @@ void RendererSceneCull::instance_set_blend_shape_weight(RID p_instance, int p_sh
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
-	if (instance->update_item.in_list()) {
+	if (instance->update_queued) {
 		_update_dirty_instance(instance);
 	}
 
@@ -1788,6 +1829,90 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 	instance->instance_uniforms.get_property_list(*p_parameters);
 }
 
+// The box an instance has in the BVH: its transformed AABB, quantized while
+// it moves a little, so small moves often leave the BVH as it is.
+AABB RendererSceneCull::_instance_bvh_aabb(const Instance *p_instance) const {
+	AABB bvh_aabb = p_instance->transformed_aabb;
+
+	if (p_instance->indexer_id.is_valid() && bvh_aabb != p_instance->prev_transformed_aabb) {
+		//assume motion, see if bounds need to be quantized
+		AABB motion_aabb = bvh_aabb.merge(p_instance->prev_transformed_aabb);
+		float motion_longest_axis = motion_aabb.get_longest_axis_size();
+		float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
+
+		if (motion_longest_axis < longest_axis * 2) {
+			//moved but not a lot, use motion aabb quantizing
+			// 2^ceil(log2(motion)) / 2, from the exponent instead of two logs and a pow
+			// (motion > 0 here: it is at least the longest axis, and less than twice it).
+			int exponent;
+			const float mantissa = std::frexp(motion_longest_axis, &exponent);
+			const float quantize_size = std::ldexp(1.0f, mantissa == 0.5f ? exponent - 2 : exponent - 1);
+			_aabb_quantize_pow2(bvh_aabb, quantize_size);
+		}
+	}
+
+	return bvh_aabb;
+}
+
+// Pairs the instance with what it overlaps now (lights, probes, volumes, or
+// for those, geometry) and unpairs it from what it no longer overlaps.
+void RendererSceneCull::_update_instance_pairs(Instance *p_instance) const {
+	pair_pass++;
+
+	PairInstances pair;
+
+	pair.instance = p_instance;
+	pair.pair_allocator = &pair_allocator;
+	pair.pair_pass = pair_pass;
+	pair.pair_mask = 0;
+
+	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHT;
+		pair.pair_mask |= 1 << RSE::INSTANCE_VOXEL_GI;
+		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHTMAP;
+		if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
+			pair.pair_mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
+		}
+
+		pair.pair_mask |= geometry_instance_pair_mask;
+
+		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+	} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
+		pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+
+		RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
+		if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
+			pair.pair_mask |= (1 << RSE::INSTANCE_VOXEL_GI);
+			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+		}
+	} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
+		pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
+		//lights and geometries
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+	}
+
+	if (pair.bvh) {
+		// pair.bvh is always the geometry tree: finish its refit before the
+		// query.
+		pair.bvh->refit_end();
+	}
+	pair.pair();
+}
+
 void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	p_instance->version++;
 
@@ -1927,25 +2052,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		return;
 	}
 
-	//quantize to improve moving object performance
-	AABB bvh_aabb = p_instance->transformed_aabb;
-
-	if (p_instance->indexer_id.is_valid() && bvh_aabb != p_instance->prev_transformed_aabb) {
-		//assume motion, see if bounds need to be quantized
-		AABB motion_aabb = bvh_aabb.merge(p_instance->prev_transformed_aabb);
-		float motion_longest_axis = motion_aabb.get_longest_axis_size();
-		float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
-
-		if (motion_longest_axis < longest_axis * 2) {
-			//moved but not a lot, use motion aabb quantizing
-			// 2^ceil(log2(motion)) / 2, from the exponent instead of two logs and a pow
-			// (motion > 0 here: it is at least the longest axis, and less than twice it).
-			int exponent;
-			const float mantissa = std::frexp(motion_longest_axis, &exponent);
-			const float quantize_size = std::ldexp(1.0f, mantissa == 0.5f ? exponent - 2 : exponent - 1);
-			bvh_aabb.quantize(quantize_size);
-		}
-	}
+	const AABB bvh_aabb = _instance_bvh_aabb(p_instance);
 
 	if (!p_instance->indexer_id.is_valid()) {
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
@@ -2038,7 +2145,12 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		_update_instance_visibility_dependencies(p_instance);
 	} else {
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-			p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
+			// Refit instead of remove and reinsert: the geometry tree's moved
+			// nodes are recomputed once at the end of update_dirty_instances()
+			// (or before a light or probe queries it below).
+			if (p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].refit_leaf(p_instance->indexer_id, bvh_aabb)) {
+				_geometry_refit_pending = true;
+			}
 		} else {
 			p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].update(p_instance->indexer_id, bvh_aabb);
 		}
@@ -2049,56 +2161,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		p_instance->scenario->instance_visibility[p_instance->visibility_index].position = p_instance->transformed_aabb.get_center();
 	}
 
-	//move instance and repair
-	pair_pass++;
-
-	PairInstances pair;
-
-	pair.instance = p_instance;
-	pair.pair_allocator = &pair_allocator;
-	pair.pair_pass = pair_pass;
-	pair.pair_mask = 0;
-
-	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHT;
-		pair.pair_mask |= 1 << RSE::INSTANCE_VOXEL_GI;
-		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHTMAP;
-		if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
-			pair.pair_mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
-		}
-
-		pair.pair_mask |= geometry_instance_pair_mask;
-
-		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-	} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
-		pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-
-		RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
-		if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
-			pair.pair_mask |= (1 << RSE::INSTANCE_VOXEL_GI);
-			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-		}
-	} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
-		pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
-		//lights and geometries
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-	}
-
-	pair.pair();
+	_update_instance_pairs(p_instance);
 
 	p_instance->prev_transformed_aabb = p_instance->transformed_aabb;
 }
@@ -2423,6 +2486,12 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		InstanceLightData::DirectionalCascadeCache &cache = light->directional_cascade_cache[i];
 		Cull::Shadow::Cascade &cascade = cull.shadows[p_shadow_index].cascades[i];
 		cascade.reused = false;
+		// Receivers of this cascade: the view depths whose pixels sample it
+		// (with split blending, also the previous cascade's range, which
+		// blends into this one). A cached cascade must keep casters for the
+		// receivers of later frames too.
+		cascade.camera_receiver_near = cacheable ? 0.0 : distances[(i == 0 || !overlap) ? i : i - 1];
+		cascade.camera_receiver_far = cacheable ? 0.0 : distances[i + 1];
 
 		// setup a camera matrix for that range!
 		Projection camera_matrix;
@@ -4079,9 +4148,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	// RT: build wider AABB cull volume for TLAS and light gathering.
 	// DDGI traces probe rays against the same TLAS, so it needs the wider set
 	// too (unless it only samples baked probes).
+	// OSC-GI (modules/osc_gi) traces the same TLAS for its surface caches.
 	cull.rt_enabled = p_environment.is_valid() &&
 			(scene_render->environment_get_pathtracing_enabled(p_environment) ||
-					(scene_render->environment_get_ddgi_enabled(p_environment) && !scene_render->environment_get_ddgi_baked_only(p_environment)));
+					(scene_render->environment_get_ddgi_enabled(p_environment) && !scene_render->environment_get_ddgi_baked_only(p_environment)) ||
+					scene_render->environment_get_osc_gi_enabled(p_environment));
 	if (cull.rt_enabled) {
 		float z_far = p_camera_data->main_projection.get_z_far();
 		Vector3 cam_origin = p_camera_data->main_transform.origin;
@@ -4234,6 +4305,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				render_shadow_data[max_shadows_used].instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				render_shadow_data[max_shadows_used].gpu_instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_gpu_instances[j]);
 				render_shadow_data[max_shadows_used].gpu_slots = scene_cull_result.directional_shadows[i].cascade_gpu_slots[j];
+				render_shadow_data[max_shadows_used].camera_receiver_near = c.camera_receiver_near;
+				render_shadow_data[max_shadows_used].camera_receiver_far = c.camera_receiver_far;
 				max_shadows_used++;
 			}
 		}
@@ -4484,6 +4557,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		render_shadow_data[i].instances.clear();
 		render_shadow_data[i].gpu_instances.clear();
 		render_shadow_data[i].gpu_slots.clear();
+		render_shadow_data[i].camera_receiver_near = 0.0;
+		render_shadow_data[i].camera_receiver_far = 0.0;
 	}
 	max_shadows_used = 0;
 
@@ -5267,7 +5342,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 		}
 	}
 
-	_instance_update_list.remove(&p_instance->update_item);
+	p_instance->update_queued = false;
 
 	_update_instance(p_instance);
 
@@ -5276,9 +5351,267 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->update_dependencies = false;
 }
 
+// The part of _update_dirty_instance() for a moved mesh or multimesh that a
+// worker thread can do: everything that touches only the instance, its BVH
+// leaf (refit_leaf_concurrent()), its renderer instance (when the renderer
+// has concurrent transforms) and its own entries in the scenario's arrays.
+// Returns the main-thread work left (MovedInstanceFlags), or MOVED_SERIAL
+// when the instance needs more than a move (then nothing was done).
+uint32_t RendererSceneCull::_update_moved_instance_concurrent(Instance *p_instance, bool p_concurrent_transforms) const {
+	constexpr uint32_t TYPES = (1 << RSE::INSTANCE_MESH) | (1 << RSE::INSTANCE_MULTIMESH);
+	if (p_instance->update_aabb || p_instance->update_dependencies || p_instance->teleported || !((1 << p_instance->base_type) & TYPES) || !p_instance->base_data) {
+		return MOVED_SERIAL;
+	}
+	InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
+	if (!geom->geometry_instance || (!p_instance->lightmap && geom->lightmap_captures.size()) || !p_instance->lightmap_sh.is_empty()) {
+		return MOVED_SERIAL; // Lightmap captures, or SH to clear.
+	}
+	const Transform3D &xform = p_instance->transform;
+	const bool has_surface = p_instance->aabb.has_surface();
+	const bool indexed = p_instance->scenario && p_instance->visible && xform.basis.determinant() != 0;
+	if (has_surface && indexed && !p_instance->indexer_id.is_valid()) {
+		return MOVED_SERIAL; // First time in the BVH: inserted by the serial update.
+	}
+
+	// From here on as _update_instance() does for a mesh.
+	p_instance->version++;
+	if (!has_surface) {
+		return 0;
+	}
+	p_instance->transformed_aabb = xform.xform(p_instance->aabb);
+
+	uint32_t flags = 0;
+	if (geom->can_cast_shadows && !geom->lights.is_empty()) {
+		flags |= MOVED_SHADOW_DIRTY; // The lights are shared with other instances.
+	}
+	if (!p_concurrent_transforms) {
+		flags |= MOVED_SET_TRANSFORM;
+	} else if (geom->geometry_instance->set_transform_concurrent(xform, p_instance->aabb, p_instance->transformed_aabb)) {
+		flags |= MOVED_FINISH_TRANSFORM;
+	}
+
+	if (!indexed) {
+		p_instance->prev_transformed_aabb = p_instance->transformed_aabb;
+		return flags;
+	}
+
+	Scenario *scenario = p_instance->scenario;
+	scenario->indexers[Scenario::INDEXER_GEOMETRY].refit_leaf_concurrent(p_instance->indexer_id, _instance_bvh_aabb(p_instance));
+	scenario->instance_aabbs[p_instance->array_index] = InstanceBounds(p_instance->transformed_aabb);
+	if (p_instance->visibility_index != -1) {
+		scenario->instance_visibility[p_instance->visibility_index].position = p_instance->transformed_aabb.get_center();
+	}
+
+	// Pairing writes the pair lists of both instances and the pair allocator,
+	// so it runs on the main thread, and only when the result would differ.
+	if (!_instance_pairs_unchanged(p_instance)) {
+		flags |= MOVED_PAIR;
+	}
+	p_instance->prev_transformed_aabb = p_instance->transformed_aabb; // Pairing does not read it.
+	return flags;
+}
+
+// Whether pairing a moved geometry instance again would give the pairs it has
+// (_update_instance_pairs() for geometry: the volumes it overlaps, of the
+// types it pairs with). Reads only: safe on several threads while the
+// volumes tree and the pairs don't change.
+bool RendererSceneCull::_instance_pairs_unchanged(const Instance *p_instance) const {
+	DynamicBVH &volumes = p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+	if (volumes.is_empty()) {
+		return p_instance->pairs.first() == nullptr;
+	}
+	struct Check {
+		const Instance *instance = nullptr;
+		uint32_t mask = 0;
+		uint32_t matched = 0;
+		bool unpaired = false;
+		_FORCE_INLINE_ bool operator()(void *p_data) {
+			const Instance *other = static_cast<const Instance *>(p_data);
+			if (other == instance || !(mask & (1 << other->base_type)) || !instance->transformed_aabb.intersects(other->transformed_aabb)) {
+				return false;
+			}
+			for (const SelfList<InstancePair> *E = instance->pairs.first(); E; E = E->next()) {
+				const InstancePair *pair = E->self();
+				if ((pair->a == instance ? pair->b : pair->a) == other) {
+					matched++;
+					return false;
+				}
+			}
+			unpaired = true; // Overlaps something it isn't paired with.
+			return true; // Stop the query.
+		}
+	};
+	Check check;
+	check.instance = p_instance;
+	check.mask = (1 << RSE::INSTANCE_LIGHT) | (1 << RSE::INSTANCE_VOXEL_GI) | (1 << RSE::INSTANCE_LIGHTMAP) | geometry_instance_pair_mask;
+	volumes.aabb_query(p_instance->transformed_aabb, check);
+	if (check.unpaired) {
+		return false;
+	}
+	uint32_t pair_count = 0;
+	for (const SelfList<InstancePair> *E = p_instance->pairs.first(); E; E = E->next()) {
+		pair_count++;
+	}
+	return pair_count == check.matched; // Else a pair no longer overlaps.
+}
+
+void RendererSceneCull::_update_dirty_instances_chunk(void *p_job, uint32_t p_chunk) {
+	constexpr uint32_t AHEAD_HOT = 8;
+	constexpr uint32_t AHEAD_BASE = 4;
+	constexpr uint32_t AHEAD_GEOMETRY = 2;
+	DirtyInstanceJob &job = *static_cast<DirtyInstanceJob *>(p_job);
+	const RendererSceneCull *cull = job.cull;
+	DirtyInstanceChunk &chunk = job.chunks[p_chunk];
+	chunk.follow_up.clear();
+	chunk.serial.clear();
+	const uint32_t begin = p_chunk * DIRTY_INSTANCE_CHUNK;
+	const uint32_t end = MIN(begin + DIRTY_INSTANCE_CHUNK, job.count);
+	for (uint32_t i = begin; i < end; i++) {
+		// The same prefetching as the serial loop.
+		if (i + AHEAD_HOT < end) {
+			cull->instance_owner.prefetch(job.rids[i + AHEAD_HOT], INSTANCE_HOT_BYTES);
+		}
+		if (i + AHEAD_BASE < end) {
+			const Instance *ahead = cull->instance_owner.get_or_null(job.rids[i + AHEAD_BASE]);
+			if (ahead && ahead->base_data) {
+				prefetch_read(ahead->base_data);
+			}
+		}
+		if (i + AHEAD_GEOMETRY < end) {
+			const Instance *ahead = cull->instance_owner.get_or_null(job.rids[i + AHEAD_GEOMETRY]);
+			if (ahead && ahead->base_data && ((1 << ahead->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				prefetch_read(static_cast<const InstanceGeometryData *>(ahead->base_data)->geometry_instance);
+			}
+		}
+		Instance *instance = cull->instance_owner.get_or_null(job.rids[i]);
+		// Claim it: an instance listed twice (updated early, then queued
+		// again) is updated by one thread.
+		if (!instance || !reinterpret_cast<std::atomic<bool> *>(&instance->update_queued)->exchange(false, std::memory_order_relaxed)) {
+			continue;
+		}
+		const uint32_t flags = cull->_update_moved_instance_concurrent(instance, job.concurrent_transforms);
+		if (flags == MOVED_SERIAL) {
+			chunk.serial.push_back(instance);
+		} else {
+			instance->update_aabb = false;
+			instance->update_dependencies = false;
+			if (flags) {
+				chunk.follow_up.push_back({ instance, flags });
+			}
+		}
+	}
+}
+
+void RendererSceneCull::_update_dirty_instances_parallel(uint32_t p_count) const {
+	// Open the geometry trees' refits: the workers refit leaves concurrently,
+	// and update_dirty_instances() finishes them.
+	const uint32_t rid_count = scenario_owner.get_rid_count();
+	RID *scenario_rids = (RID *)alloca(sizeof(RID) * rid_count);
+	scenario_owner.fill_owned_buffer(scenario_rids);
+	for (uint32_t i = 0; i < rid_count; i++) {
+		scenario_owner.get_or_null(scenario_rids[i])->indexers[Scenario::INDEXER_GEOMETRY].refit_begin();
+	}
+	_geometry_refit_pending = true;
+
+	const bool concurrent_transforms = scene_render->geometry_instances_begin_concurrent_transforms(p_count);
+	const uint32_t chunk_count = (p_count + DIRTY_INSTANCE_CHUNK - 1) / DIRTY_INSTANCE_CHUNK;
+	if (_dirty_instance_chunks.size() < chunk_count) {
+		_dirty_instance_chunks.resize(chunk_count);
+	}
+	DirtyInstanceJob job;
+	job.cull = this;
+	job.rids = _instance_update_rids.ptr();
+	job.count = p_count;
+	job.concurrent_transforms = concurrent_transforms;
+	job.chunks = _dirty_instance_chunks.ptr();
+	WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&RendererSceneCull::_update_dirty_instances_chunk, &job, chunk_count, -1, true);
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	if (concurrent_transforms) {
+		scene_render->geometry_instances_end_concurrent_transforms();
+	}
+
+	// The main thread's part, in queue order: what touches state shared
+	// between instances.
+	for (uint32_t c = 0; c < chunk_count; c++) {
+		for (const MovedInstance &moved : _dirty_instance_chunks[c].follow_up) {
+			Instance *instance = moved.instance;
+			InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+			if (moved.flags & MOVED_SET_TRANSFORM) {
+				geom->geometry_instance->set_transform(instance->transform, instance->aabb, instance->transformed_aabb);
+			}
+			if (moved.flags & MOVED_FINISH_TRANSFORM) {
+				geom->geometry_instance->set_transform_concurrent_finish();
+			}
+			if (moved.flags & MOVED_SHADOW_DIRTY) {
+				for (const Instance *E : geom->lights) {
+					static_cast<InstanceLightData *>(E->base_data)->make_shadow_dirty();
+				}
+			}
+			if (moved.flags & MOVED_PAIR) {
+				_update_instance_pairs(instance);
+			}
+		}
+	}
+	for (uint32_t c = 0; c < chunk_count; c++) {
+		for (Instance *instance : _dirty_instance_chunks[c].serial) {
+			_update_dirty_instance(instance);
+		}
+	}
+}
+
 void RendererSceneCull::update_dirty_instances() const {
-	while (_instance_update_list.first()) {
-		_update_dirty_instance(_instance_update_list.first()->self());
+	// Walk the dense RID array with prefetching (the hot block 8 ahead, the
+	// base data 4 ahead, the geometry instance 2 ahead), instead of chasing
+	// pointers one miss after another. Updates can queue more instances
+	// (appended to the array), so repeat until it is empty. Large batches go
+	// to the worker threads (_update_dirty_instances_parallel()).
+	constexpr uint32_t AHEAD_HOT = 8;
+	constexpr uint32_t AHEAD_BASE = 4;
+	constexpr uint32_t AHEAD_GEOMETRY = 2;
+	while (!_instance_update_rids.is_empty()) {
+		const uint32_t count = _instance_update_rids.size();
+		if (count >= DIRTY_INSTANCE_PARALLEL_MIN) {
+			_update_dirty_instances_parallel(count);
+		} else {
+			for (uint32_t i = 0; i < count; i++) {
+				if (i + AHEAD_HOT < count) {
+					instance_owner.prefetch(_instance_update_rids[i + AHEAD_HOT], INSTANCE_HOT_BYTES);
+				}
+				if (i + AHEAD_BASE < count) {
+					const Instance *ahead = instance_owner.get_or_null(_instance_update_rids[i + AHEAD_BASE]);
+					if (ahead && ahead->base_data) {
+						prefetch_read(ahead->base_data);
+					}
+				}
+				if (i + AHEAD_GEOMETRY < count) {
+					const Instance *ahead = instance_owner.get_or_null(_instance_update_rids[i + AHEAD_GEOMETRY]);
+					if (ahead && ahead->base_data && ((1 << ahead->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+						prefetch_read(static_cast<const InstanceGeometryData *>(ahead->base_data)->geometry_instance);
+					}
+				}
+				Instance *instance = instance_owner.get_or_null(_instance_update_rids[i]);
+				if (instance && instance->update_queued) {
+					_update_dirty_instance(instance);
+				}
+			}
+		}
+		// Keep what the updates appended for the next round.
+		const uint32_t added = _instance_update_rids.size() - count;
+		for (uint32_t i = 0; i < added; i++) {
+			_instance_update_rids[i] = _instance_update_rids[count + i];
+		}
+		_instance_update_rids.resize(added);
+	}
+	_instance_update_rids.clear();
+	if (_geometry_refit_pending) {
+		// Recompute the geometry trees' moved nodes before anything culls.
+		_geometry_refit_pending = false;
+		const uint32_t rid_count = scenario_owner.get_rid_count();
+		RID *rids = (RID *)alloca(sizeof(RID) * rid_count);
+		scenario_owner.fill_owned_buffer(rids);
+		for (uint32_t i = 0; i < rid_count; i++) {
+			scenario_owner.get_or_null(rids[i])->indexers[Scenario::INDEXER_GEOMETRY].refit_end();
+		}
 	}
 
 	// Update dirty resources after dirty instances as instance updates may affect resources.

@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/render_gi_provider_rd.h"
+
 #include "core/math/transform_3d.h"
 #include "core/string/string_name.h"
 #include "core/templates/hash_map.h"
@@ -213,6 +215,9 @@ enum {
 	// The instance keeps moving (RT_INSTANCE_MASK_MOVING): DDGI near-field
 	// rays that hit it let go of their history faster.
 	RT_GEOM_FLAG_MOVING = 64u,
+	// The instance is not forced opaque: its material alpha tests (scissor,
+	// blend or refraction), so rays run the alpha test on it.
+	RT_GEOM_FLAG_ALPHA_TESTED = 128u,
 };
 
 /// Per-instance state for procedural RT geometry. Heap-allocated, only exists for procedural instances.
@@ -351,6 +356,9 @@ struct RTMaterialCacheEntry {
 struct RTViewportState {
 	RID tlas;
 	uint32_t tlas_max_instances = 0;
+	// What the TLAS was last built from: an unchanged frame skips the build.
+	LocalVector<RD::AccelerationStructureInstance> tlas_instances;
+	uint64_t tlas_blas_generation = 0;
 
 	RID geometry_buffer;
 	uint32_t geometry_buffer_capacity = 0;
@@ -439,6 +447,9 @@ class RenderRaytracing {
 
 	// Per-frame scratch arrays.
 	LocalVector<RT_GeometryData> geometry_data;
+	// Parallel to geometry_data: which instance surface each TLAS instance
+	// came from, for GI providers that key caches by surface (OSC-GI).
+	LocalVector<RenderGIRaytracingSceneRD::GeometrySource> geometry_sources;
 	LocalVector<RT_MaterialData> material_data;
 	LocalVector<int32_t> motion_indices; ///< Per-instance: index into motion_transforms[], or -1.
 	LocalVector<RT_InstanceMotionData> motion_transforms; ///< Compact: only moving instances.
@@ -462,8 +473,12 @@ class RenderRaytracing {
 	MeshShape _ddgi_mesh_shape(RID p_mesh, uint32_t p_surface);
 	void _ddgi_add_moving(RID p_mesh, uint32_t p_surface, const Transform3D &p_transform, const AABB &p_world_bounds);
 	LocalVector<RID> blass;
+	// Counts BLAS builds and refits. BLASes are shared by every viewport, so
+	// a TLAS is current only if none was rebuilt since it was built.
+	uint64_t blas_generation = 1;
 	LocalVector<Transform3D> blas_transforms;
 	LocalVector<uint32_t> instance_flags;
+	uint32_t non_opaque_instance_count = 0; // Instances without FORCE_OPAQUE (alpha test candidates), last built TLAS.
 	LocalVector<uint8_t> instance_masks; // Per-instance ray mask (0x00 = invisible to rays, 0xFF = normal, RT_INSTANCE_MASK_MOVING)
 	/// Objects that keep moving, for DDGI (DDGI_SKIP_MOVING_OBJECTS, off with the near-field rays):
 	/// per geometry instance, the last frame it moved and on how many frames
@@ -592,6 +607,8 @@ public:
 	SceneShaderRaytracing *get_shader() const { return shader; }
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
+	const BindlessBlock *get_bindless_block() const { return bindless_block; }
+	uint32_t get_non_opaque_instance_count() const { return non_opaque_instance_count; }
 	RID get_mat_ubo_pool_buffer() const { return mat_ubo_pool_buffer; }
 
 	~RenderRaytracing();

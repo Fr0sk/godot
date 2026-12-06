@@ -94,6 +94,80 @@ limits.
 | Stall of the spawn frame (ms), per run | 32,414 / 30,342 | 36,533 / 33,656 |
 | Steady frame after (ms) | 0.79-0.85 | 0.82-0.83 |
 
+## Run of 2026-11-27 on the development branch
+
+![Stock Godot 4.7.2 vs the development branch, 2026-11-27](stock-compare-dev.png)
+
+The same runner and machine, later the same day, on `dev-renderer-next`
+at `957eff26cf`: 0.10.3 plus previous transforms only for moved
+instances, no lightmap UV scale in the instance table, global transforms
+of dirty chains without recursion, and moving instance bounds without
+`fmodf`. The chart at the top of this page is still the 0.10.3 run; the
+one above is made by `devtools/test/stock_compare_chart.py` from this
+run's CSVs. Raw results:
+[stock-compare-2026-11-27-dev/](stock-compare-2026-11-27-dev/) (one CSV
+per suite, decimals as written by the runner). Three rounds for level,
+physics and scene, two for instance and shader. No errors in any run, no
+body lost.
+
+| Level preset | Stock / fork frame (ms) | Speed-up | p99 stock / fork | Render CPU stock / fork | GPU stock / fork | VRAM stock / fork (MB) |
+| --- | --- | --- | --- | --- | --- | --- |
+| town | 3.42 / 1.21 | 2.8x | 5.43 / 1.82 | 2.42 / 0.64 | 0.87 / 0.72 | 167 / 174 |
+| forest | 6.92 / 1.56 | 4.4x | 14.1 / 4.35 | 6.18 / 0.61 | 2.45 / 1.54 | 158 / 145 |
+| city_extreme | 51.5 / 8.40 | 6.1x | 66.1 / 9.88 | 40.8 / 5.03 | 6.86 / 3.52 | 188 / 219 |
+
+| Instance case (static view) | Stock / fork frame (ms) | Speed-up | Render CPU stock / fork | GPU stock / fork | VRAM stock / fork (MB) |
+| --- | --- | --- | --- | --- | --- |
+| small_1k | 0.398 / 0.365 | 1.1x | 0.233 / 0.155 | 0.139 / 0.167 | 117 / 91 |
+| unique_lod_2k | 2.25 / 1.33 | 1.7x | 1.55 / 0.63 | 0.261 / 0.260 | 149 / 136 |
+| shared_20k | 2.62 / 0.72 | 3.6x | 2.42 / 0.30 | 0.631 / 0.696 | 127 / 97 |
+| unique_10k | 6.27 / 0.42 | 15.0x | 4.70 / 0.23 | 0.469 / 0.275 | 129 / 102 |
+| massive_100k | 9.23 / 0.86 | 10.7x | 8.81 / 0.63 | 0.716 / 0.736 | 149 / 116 |
+| dynamic_20k | 3.91 / 1.18 | 3.3x | 2.91 / 0.58 | 0.633 / 0.710 | 149 / 103 |
+| lights_20k | 2.71 / 0.82 | 3.3x | 2.50 / 0.32 | 0.752 / 0.798 | 165 / 118 |
+| churn_100k | 12.1 / 1.60 | 7.6x | 11.4 / 1.14 | 0.691 / 0.821 | 165 / 151 |
+
+The instance bench runs its cases in one process, so its VRAM column is
+the process total after each case, not the case alone. The extra GPU time
+in the open cases is GPU-path occlusion with nothing to hide; it saves
+0.9-3.4 ms of GPU time in forest and city_extreme
+([kb](../../kb/project/gpu-occlusion-cost.md)).
+
+| Scene runtime (ms per frame) | 10k stock / fork | 100k stock / fork | 100k speed-up |
+| --- | --- | --- | --- |
+| instance | 28.1 / 8.28 | 2,480 / 123 | 20.2x |
+| churn | 1.01 / 0.28 | 90.8 / 5.26 | 17.3x |
+| churn_read | 1.18 / 0.30 | 98.6 / 6.23 | 15.8x |
+| parents | 0.107 / 0.020 | 2.05 / 0.25 | 8.2x |
+| wide | 0.107 / 0.024 | 2.25 / 0.29 | 7.7x |
+| script | 2.36 / 1.09 | 46.1 / 23.3 | 2.0x |
+| heavy | 1.67 / 0.74 | 42.5 / 21.2 | 2.0x |
+| native | 0.123 / 0.142 | 4.34 / 2.59 | 1.7x |
+| mixed | 0.032 / 0.020 | 0.70 / 0.44 | 1.6x |
+| sparse | 0.023 / 0.017 | 0.62 / 0.44 | 1.4x |
+| deep | 0.550 / 0.435 | 20.5 / 15.1 | 1.4x |
+| reparent | 0.079 / 0.072 | 1.44 / 1.34 | 1.1x |
+
+| Physics (ms per tick) | Stock Jolt | Stock GodotPhysics3D | Fork PhysX GPU | Fork PhysX CPU | Fork Jolt |
+| --- | --- | --- | --- | --- | --- |
+| crates_2k | 0.93 | 4.91 | 1.96 | 0.68 | 0.60 |
+| mixed_8k | 12.1 | 53.7 | 4.39 | 5.54 | 9.65 |
+| extreme_30k | 64.5 | 345 | 23.6 | 35.6 | 49.5 |
+
+Cold shader stall (120 materials, spawn frame): stock 30.8 and 30.5 s,
+fork 30.4 and 31.1 s; steady frame 0.74-0.75 / 0.78 ms; VRAM 117 / 119 MB.
+
+Against the 0.10.3 run: the fork now uses less video memory than stock in
+every instance case (it used up to 144 MB more), forest 236 to 145 MB and
+city_extreme 472 to 219 MB (loading buffers freed after use, OD9, and a
+smaller instance table, OD10 to OD13, in
+[DECISIONS.md](../optimization/DECISIONS.md)). Scene runtime: deep 1.1x
+to 1.4x stock, script 1.2x to 2.0x, native 1.3x to 1.7x. The cold shader
+stall is now the same as stock (was about 10% longer).
+
+To make the chart for another run:
+`python devtools/test/stock_compare_chart.py devtools/out/stock_compare/<Label> devtools/out/scene_bench/<Label>_scene.csv <out.png> "<fork label>" "<date>"`.
+
 ## Where the fork is not better
 
 - **Physics with few bodies on the GPU:** PhysX GPU has a fixed cost per
@@ -106,10 +180,14 @@ limits.
 - **Cold shader stall:** about 10% longer than stock (two runs each). The
   fork's 0.10.2 permutation work was measured against the older fork, not
   against stock.
-- **VRAM:** +35 to +285 MB (instance table, HZB, GPU culling buffers);
-  +144 MB already in the 1k-node case.
+- **VRAM:** in the 0.10.3 run +35 to +285 MB (instance table, HZB, GPU
+  culling buffers; +144 MB already in the 1k-node case). On the
+  development branch: town +7 MB and city_extreme +31 MB; forest and the
+  instance cases use less than stock.
 - **GPU time in tiny scenes:** small_1k GPU 0.14 to 0.21 ms (the frame is
-  still faster through the CPU side).
+  still faster through the CPU side); 0.139 to 0.167 ms on the development
+  branch. The GPU paths' culling passes also cost shared_20k, dynamic_20k,
+  lights_20k and churn_100k 0.05-0.11 ms of GPU time.
 - **scene_bench native at 10k:** 0.122 to 0.154 ms (+0.03 ms); 100k is faster.
 
 Fork Jolt is faster than stock Jolt in the 8k and 30k cases (10.9 vs 12.6,

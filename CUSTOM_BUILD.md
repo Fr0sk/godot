@@ -9,18 +9,18 @@ for humans and coding agents.
 | Remote | URL | Branch | What it provides |
 | --- | --- | --- | --- |
 | `upstream` | https://github.com/godotengine/godot | `master` | Official Godot 4 engine (the base everything tracks) |
-| `origin` | https://github.com/NVIDIA-RTX/godot | `nvidia-pt-dlss` | DLSS (Streamline), Ray Reconstruction, path tracer, Aftermath |
+| `nvidia` | https://github.com/NVIDIA-RTX/godot | `nvidia-pt-dlss` | DLSS (Streamline), Ray Reconstruction, path tracer, Aftermath |
 | `physx` | https://github.com/uno1982/godot | `feature/physx5-module` | `modules/godot_physx/` (PhysX 5, GPU dynamics, Blast, Flow, water, vehicles) |
 
 Working branch: `nvidia-pt-dlss` (local). Published to the public fork
 **https://github.com/Diginaat/godot**, branch `nvidia-dlss-physx` (the fork's
-default branch), via the `fork` remote. Never push to `origin` (NVIDIA-RTX).
+default branch), via the `origin` remote. Never push to `nvidia` (NVIDIA-RTX).
 
 New work goes on the `dev` branch first (also pushed to the fork as `dev`).
 Merge it into `nvidia-pt-dlss` only after the build and smoke tests pass, so
 the published branch always works. After publishing, fast-forward `dev` to
 `nvidia-pt-dlss` and push both:
-`git push fork nvidia-pt-dlss:nvidia-dlss-physx dev:dev`.
+`git push origin nvidia-pt-dlss:nvidia-dlss-physx dev:dev`.
 
 New path tracer features are tried on `dev-pt` first (branched from `dev`,
 also pushed to the fork). Merge `dev-pt` into `dev` only when the step is
@@ -41,7 +41,7 @@ git remote add fork https://github.com/Diginaat/godot.git
 
 - **Upstream and NVIDIA are merged as git history.** The NVIDIA branch is a few
   commits on top of upstream master (`NVIDIA: Miscellaneous`, `NVIDIA: Dependencies`,
-  `NVIDIA: Pathtracer + DLSS`). Merge `upstream/master` and `origin/nvidia-pt-dlss` into
+  `NVIDIA: Pathtracer + DLSS`). Merge `upstream/master` and `nvidia/nvidia-pt-dlss` into
   the working branch.
 - **PhysX is vendored as a directory, NOT merged.** The `physx` branch is based on
   `4.7-stable`, not master. Merging it would pull hundreds of 4.7 release backports into
@@ -59,7 +59,7 @@ git remote add fork https://github.com/Diginaat/godot.git
 
 Update this table after every sync.
 
-| Date | upstream/master | origin (NVIDIA) | physx module commit | Merge commit |
+| Date | upstream/master | nvidia (NVIDIA) | physx module commit | Merge commit |
 | --- | --- | --- | --- | --- |
 | 2026-10-07 | `e7b12e7492` | `135dff3887` | `2de7ea521f` (Flow builds pipelines on first use) | `4624c40df5` |
 | 2026-10-08 | `e7b12e7492` (no change) | `135dff3887` (no change) | `5681d7519a` (Flow on Linux, MIT license) | on `dev`, see log |
@@ -69,6 +69,9 @@ Update this table after every sync.
 | 2026-11-16 | `b47a795aa5` (no change) | `135dff3887` (kept; NVIDIA still `49a825dc52`, not taken) | `847b2ca459` (groom hair simulation, optional Alembic import with `alembic_sdk`, Blast fracture in the background, XR lens effects, PXTGI fixes, editor icons) | `ed6cd4a3e2` (on `dev`) |
 | 2026-11-24 | `94fc09c62d` | `135dff3887` (kept; NVIDIA `49a825dc52` half merged on `dev-nvidia`, not taken) | `aaafe7ed42` | `50e5f5c491` (on `dev`) |
 | 2026-11-27 | `94fc09c62d` (fork base; the local line has newer upstream merges) | `135dff3887` (kept) | `aaafe7ed42` | merged published `nvidia-dlss-physx` (0.10.3) into the local line, see log |
+| 2026-12-05 | `5ba7e0ac41` | `135dff3887` (kept; NVIDIA still `49a825dc52`, not taken) | `aaafe7ed42` (no change) | `993242a8e1` (on `dev`) |
+| 2026-12-06 | `5ba7e0ac41` (no change) | `135dff3887` (kept; NVIDIA still `49a825dc52`, not taken) | `038f5948c6` (PhysXSkyAtmosphere3D sky with clouds, PXTGI full-float histories, Flow point emitters, Android arm64, area and sleep fixes); adapted to this fork: `PS3DE::BODY_MODE_KINEMATIC`, `Color::operator[]` instead of `components`, `node_3d_editor_viewport.h` include | on `dev`, see log |
+| 2026-12-06 | `5ba7e0ac41` (same as `dev`) | `135dff3887` (kept) | `038f5948c6` (same as `dev`) | `fef6d764e4` (merge of `diginaat/dev`; `[exposed ...]` tag re-applied on the reverted text-scene code, `version.py` `rc.reginleif`) |
 
 ### History layout
 
@@ -99,16 +102,24 @@ straight.
 
 ## Update procedure
 
+This procedure is called **"sync upstream with diginaat"**. When asked to
+do that (or to merge, clone or update from upstream Godot, uno1982's PhysX
+fork or NVIDIA), follow the steps below. Upstream is added on top of this
+fork; it never replaces it. Every change this fork makes to the engine must
+survive the sync and still work afterwards: a sync that loses or breaks one
+of them (see "Fork-specific code to preserve" below) has failed, even if it
+builds.
+
 1. **Start clean.** `git status` must be empty. Commit or stash first, and save a patch:
    `git diff --binary HEAD > <scratch>/wip.patch`.
-2. **Fetch:** `git fetch upstream master; git fetch origin; git fetch physx feature/physx5-module`.
+2. **Fetch:** `git fetch upstream master; git fetch nvidia; git fetch physx feature/physx5-module`.
 3. **See what's new:**
    - `git rev-list --count HEAD..upstream/master`
-   - `git rev-list --count HEAD..origin/nvidia-pt-dlss`
+   - `git rev-list --count HEAD..nvidia/nvidia-pt-dlss`
    - `git log --oneline <last physx commit>..physx/feature/physx5-module -- modules/godot_physx`
 4. **Back up:** `git branch backup/pre-sync-<date> HEAD`.
 5. **Merge upstream:** `git merge --no-ff upstream/master`.
-6. **Merge NVIDIA** if it has new commits: `git merge --no-ff origin/nvidia-pt-dlss`.
+6. **Merge NVIDIA** if it has new commits: `git merge --no-ff nvidia/nvidia-pt-dlss`.
 7. **Update PhysX** if it has new module commits, 3-way, keeping local adaptations:
    ```
    git diff <last physx commit> physx/feature/physx5-module -- modules/godot_physx > physx.patch
@@ -117,7 +128,7 @@ straight.
 8. **Build with `-k`** and fix all errors in one pass (see Build).
 9. **Smoke test** (see Test). Both must pass before committing.
 10. **Commit,** then update the sync state log above.
-11. **Publish:** `git push fork nvidia-pt-dlss:nvidia-dlss-physx`. Before pushing,
+11. **Publish:** `git push origin nvidia-pt-dlss:nvidia-dlss-physx`. Before pushing,
     check that no private paths or project names are in tracked files
     (`git grep`); the fork is public.
 
@@ -175,9 +186,11 @@ straight.
     step with the pass routing. See
     [docs/shader-permutations/memory.md](docs/shader-permutations/memory.md).
   - The GPU geometry paths are on by default (`rendering/geometry/gpu_instances/*`,
-    `gpu_instance_table`, `multimesh_gpu_culling/*`, `cluster_lod/*` and its
-    streaming; `GLOBAL_DEF`s in `render_forward_clustered.cpp` and
-    `mesh_storage.cpp`, defaults in `ProjectSettings.xml`). See D035 in
+    `gpu_instance_table`, `multimesh_gpu_culling/*`, `cluster_lod/*`
+    streaming and occlusion; `GLOBAL_DEF`s in `render_forward_clustered.cpp`,
+    `mesh_storage.cpp` and `rendering_server.cpp`, defaults in
+    `ProjectSettings.xml`), except `cluster_lod/enabled`, which is off
+    (D041). See D035 and D041 in
     [knowledge/TECHNICAL_DECISIONS.md](knowledge/TECHNICAL_DECISIONS.md).
   - Far directional cascades kept between frames
     (`directional_shadow/far_cascade_update_interval`): the cache in
@@ -220,6 +233,273 @@ straight.
     exports of selected scenes include the cells' scenes. If upstream
     changes how exports gather dependencies, keep the hook in the new
     code. See [docs/level-streaming.md](docs/level-streaming.md).
+  - The timestamp fence after DDGI (`capture_timestamp("After DDGI")` at the
+    end of `RenderForwardClusteredPT::_ddgi_process()`): without it the
+    render graph reorders later work into DDGI and the probes flicker in
+    spots. See
+    [kb/ddgi/findings/render-graph-bounce-loss.md](kb/ddgi/findings/render-graph-bounce-loss.md).
+  - Cluster LOD in shadow passes (`_mesh_clod_shadow_append()`,
+    `_mesh_clod_shadow_dispatch()` in `mesh_clod.cpp`, called from
+    `_render_shadow_append()`, `_render_shadow_process()` and
+    `_render_shadow_end()`), and `RenderingDevice::draw_list_draw_indirect_count()`.
+    If upstream restructures the shadow passes, keep the three calls.
+    See [kb/project/shadow-clod.md](kb/project/shadow-clod.md).
+  - Attachment VRS on D3D12 (`drivers/d3d12/rendering_device_driver_d3d12.cpp`):
+    the shading rate attachment recognized in `_framebuffer_create()`
+    (kept in the attachment list), `RSSetShadingRateImage()` in
+    `command_begin_render_pass()`, and `max_texel_size = min_texel_size`.
+    Upstream has the bugs these fix; take upstream's fix if it lands.
+    See [kb/project/d3d12-vrs-attachment.md](kb/project/d3d12-vrs-attachment.md).
+  - Receiver culling of directional shadow casters
+    (`rendering/lights_and_shadows/directional_shadow/receiver_culling`):
+    `RenderShadowData::camera_receiver_near/far` set by
+    `RendererSceneCull` for cascades rendered this frame only,
+    `shadow_receivers.glsl` built in `_gpu_instances_shadow_flush()` from
+    the depth recorded by `_build_hzb()`, and the test in
+    `gpu_instance_cull.glsl` (`MODE_SHADOW_BATCH`). If upstream changes
+    how cascades are set up or culled, keep the receiver range. See
+    [kb/project/shadow-receiver-culling.md](kb/project/shadow-receiver-culling.md).
+  - Instanced cluster element draws in `ClusterBuilderRD::bake_cluster()`
+    (`_element_shape()`) and the helper-lane merge by cluster and element
+    in `cluster_render.glsl`. Without the shader change, instancing loses
+    light bits. Also `Light::linear_color` and
+    `LightStorage::_sort_lights_by_depth()`. See
+    [kb/project/light-fill-cpu.md](kb/project/light-fill-cpu.md).
+  - In the Forward+ ubershader, `scene_instance_load()` (the drawn instance
+    loaded once per stage; `SCENE_INSTANCE()` reads that copy) and
+    `sc_ddgi_probe_capture()` as pipeline constant 1
+    (`pso_ubershader_packed_1`). The C++ side is the ubershader key's
+    `ddgi_probe_capture` bit in `_render_list_template()` and
+    `GlobalPipelineData::use_ddgi_probe_capture`. If upstream adds
+    ubershader pipeline constants, keep constant 1 free or move this one.
+    See [kb/project/ubershader-cold-compile.md](kb/project/ubershader-cold-compile.md).
+  - The HZB reduction writes four levels per dispatch
+    (`mesh_hiz_reduce.glsl` with `LEVELS`, `MeshHiZ::reduce_pipelines[2][4]`,
+    the loop in `_build_hzb()`). See
+    [kb/project/hzb-fused-reduce.md](kb/project/hzb-fused-reduce.md).
+  - `Object::get_native()` and `set_native()` call getters and exactly
+    typed setters with `validated_call()` (`_property_accessor_validated()`,
+    `_property_value_validated()` in `core/object/object.cpp`). Upstream
+    changes there must keep the `call()` fallback. See
+    [kb/project/native-property-validated-call.md](kb/project/native-property-validated-call.md).
+  - The process loop's prefetch in `SceneTree::_process_group()` (two
+    stages: node lines 8 ahead, the script instance and a Node3D's local
+    transform 4 ahead, through the address accessors in `Object` and
+    `Node3D`), and `GDScriptInstance::notification()` returning before it
+    builds the script chain when no script has `_notification()`. See
+    [kb/project/process-loop-misses.md](kb/project/process-loop-misses.md).
+  - The GPU instance path's instance data built in the scene shader (OD10
+    in [docs/optimization/DECISIONS.md](docs/optimization/DECISIONS.md)):
+    `gpu_instance_data()` and `scene_instance_load()` in
+    `scene_forward_clustered_inc.glsl` (bindings 47 and 49 to 51), the
+    calls in every pipeline, `GPUInstanceBindings`, and the scenario's
+    `view_buffer`. If upstream adds an `InstanceData` field, set it in
+    `gpu_instance_data()` too. See
+    [kb/project/gpu-instance-data-in-shader.md](kb/project/gpu-instance-data-in-shader.md).
+    The previous transform is not in the table record (OD12):
+    `GPUInstancePrevTable`, the entry in `gpu_flags` from bit 8, binding
+    52, and the compaction in `_update_gpu_instance_table()`. No lightmap
+    UV scale in the record either (OD13): if the GPU path takes
+    lightmapped instances, it must come back. See
+    [kb/project/prev-transform-table.md](kb/project/prev-transform-table.md).
+  - Memory given back after a large scene is unloaded (OD9 in
+    [docs/optimization/DECISIONS.md](docs/optimization/DECISIONS.md)):
+    lowest-first `GPUInstanceSlots` with `get_capacity()` as the highest
+    slot in use, `gpu_buffer_fits()` in `gpu_buffer_capacity.h`, the
+    shrink in `SceneState::grow_instance_buffer()`,
+    `RenderingDevice::_trim_staging_blocks()` and
+    `_trim_transfer_workers()` (upstream code; drop them if upstream
+    frees staging memory itself). See
+    [kb/project/vram-shrink-after-unload.md](kb/project/vram-shrink-after-unload.md).
+  - The OSC-GI module (`modules/osc_gi/`, in development) and its
+    `rendering/global_illumination/osc_gi/*` entries in
+    `doc/classes/ProjectSettings.xml`. Its renderer hook:
+    `RenderGIProviderRD` (`servers/rendering/renderer_rd/render_gi_provider_rd.*`),
+    asked in `RenderForwardClustered::_render_scene()` before DDGI
+    (`using_gi_provider`, `gi_provider_active_this_frame`, wherever
+    `using_ddgi` asks for GI buffers), and `Environment.osc_gi_enabled`
+    through `RenderingServer::environment_set_osc_gi_enabled()` down to
+    `RendererEnvironmentStorage`. Also `RenderGeometryInstanceBase::serial`
+    (never reused), `RenderRaytracing::geometry_sources` (pushed next to
+    every `geometry_data` entry), `_gi_provider_build_raytracing()` in
+    `RenderForwardClusteredPT`, and the `free_resources()` call in
+    `~RenderForwardClustered()`, and `environment_get_osc_gi_enabled()` in
+    `cull.rt_enabled` (`renderer_scene_cull.cpp`), and
+    `RenderGIRaytracingSceneRD::material_textures` from
+    `BindlessBlock::get_textures()` and `get_version()` (OSC-GI makes its
+    own compute set of the path tracer's material textures),
+    `RenderRaytracing::non_opaque_instance_count` and
+    `RT_GEOM_FLAG_ALPHA_TESTED` (128). The path tracer's
+    `rendering/pathtracing/max_diffuse_bounces` (`RT_PARAM_MAX_DIFFUSE_BOUNCES`,
+    slot 10) is fork-specific too. If upstream restructures the GI slot,
+    keep the provider call next to DDGI's. See
+    [modules/osc_gi/AGENTS.md](modules/osc_gi/AGENTS.md).
+  - The Node3D transform table (`scene/3d/node_3d_transform_table.h`,
+    D4 in [kb/project/data-driven-core-plan.md](kb/project/data-driven-core-plan.md)):
+    Node3D's local and global transforms, dirty bits, epoch, `top_level`
+    and `disable_scale` are in `data.xform` (the node's table row);
+    propagation is `_propagate_transform_rows()` and the global
+    evaluation `_evaluate_global_row()`. Upstream changes to those
+    Node3D fields or to its transform propagation must be made on the
+    row, and new notify conditions must update `_update_transform_notify_flag()`.
+    CanvasItem has the same table (`scene/main/canvas_item_transform_table.h`):
+    its global transform, invalid flag and `top_level` are in `xform`, and
+    Node2D's local transform is `_row_local_transform()`. Rows are linked
+    to the parent's row only inside the tree; outside it
+    `get_global_transform()` composes from the parent items
+    (`_get_global_transform_outside_tree()`, upstream tests GH-79453 and
+    GH-86841).
+  - Transform rows live as long as their node (taken in the Node3D and
+    CanvasItem constructors); a move with many child rows propagates on
+    `WorkerThreadPool` (`_propagate_transform_rows_parallel()`, D5).
+    Render links (D6): `VisualInstance3D::_update_transform_render_link()`
+    lists the exact classes whose transform notification only moves the
+    render instance; a class added there must not handle
+    `NOTIFICATION_TRANSFORM_CHANGED`. Their rows are queued in
+    `SceneTree::xform_render_rows` and prepared by
+    `SceneTree::_flush_render_links()`. Global evaluation on group
+    processing threads goes through `_evaluate_global_row_concurrent()`
+    (one writer per row); upstream changes to `get_global_transform()` or
+    the dirty bits must keep it.
+  - Batched BVH refit (`core/math/dynamic_bvh.*`: `refit_leaf()`,
+    `refit_end()`, `Node::refit_pass`). `RendererSceneCull::_update_instance()`
+    refits the geometry tree instead of `update()`, finishes it before a
+    pair query on it and at the end of `update_dirty_instances()`. Nothing
+    may query the geometry tree in between; upstream code that queries it
+    from inside the dirty instance loop must call `refit_end()` first.
+  - Parallel dirty instance update (`RendererSceneCull::_update_dirty_instances_parallel()`,
+    `_update_moved_instance_concurrent()`, `Instance::update_queued` in
+    place of the `update_item` list). It mirrors `_update_instance()` for a
+    moved mesh or multimesh: upstream changes to that path (new per-instance
+    writes, new shared state) must go into the concurrent copy too, or make
+    it return `MOVED_SERIAL` for the affected case. Renderers opt in with
+    `RendererSceneRender::geometry_instances_begin_concurrent_transforms()`
+    and `RenderGeometryInstance::set_transform_concurrent()` (Forward+ only);
+    upstream changes to Forward+ `set_transform()` must be repeated there.
+  - The node process table (`scene/main/node_process_table.h`, D4b): Node's
+    process flags and priorities are in `data.process_row`, and SceneTree's
+    process lists hold rows. Upstream changes to process flags, priorities,
+    process modes or `SceneTree::_process_group()` must keep the row's
+    resolved mode current (`Node::_update_process_row_mode()`).
+  - Threaded Forward+ render lists (`_fill_render_list_run()`,
+    `_fill_render_list_instance()`, `_fill_instance_data_run()`,
+    `_fill_instance_data_element()` in `render_forward_clustered.cpp`;
+    `rendering/limits/forward_renderer/threaded_render_lists` and
+    `..._validate`). The per-instance and per-element bodies mirror
+    upstream's loop bodies: upstream changes to `_fill_render_list()` or
+    `_fill_instance_data()` must be ported into them, with any new shared
+    write (counter, flag, buffer slot) moved to the serial merge or scan.
+    Run the validation setting after porting. See
+    [kb/project/parallel-render-lists.md](kb/project/parallel-render-lists.md).
+  - Deferred pipeline waits in `_render_list_template()`
+    (`render_forward_clustered.cpp`): a draw with no pipeline ready requests
+    its specialized pipeline urgently and the list is replayed after one
+    wait. Needs `PipelineHashMapRD::try_get_pipeline()`, the `p_urgent`
+    argument of `compile_pipeline()` and the `p_front` argument of
+    `WorkerThreadPool::add_template_task()`; setting
+    `rendering/shader_compiler/low_priority_ubershaders`. Upstream changes
+    to the pipeline loop of `_render_list_template()` must keep "request,
+    don't wait" while scanning. See
+    [kb/project/deferred-pipeline-waits.md](kb/project/deferred-pipeline-waits.md).
+  - The lighting work (docs/rendering): `diffuse_response` and the light
+    size path in `light_compute()` (`scene_forward_lights_inc.glsl`), the LTC
+    sphere in `area_lights_inc.glsl`, and the Forward+ specialization
+    constant `use_light_size` (`ShaderSpecialization::packed_1` bit 11,
+    `sc_use_light_size()`, set from `LightStorage::has_sized_lights()`). If
+    upstream adds `packed_1` bits, move this one, and port upstream changes
+    to `light_compute()` into both size paths. See
+    [docs/rendering/LIGHTING_ARCHITECTURE.md](docs/rendering/LIGHTING_ARCHITECTURE.md).
+  - The ACES Reference tonemapper: `ENV_TONE_MAPPER_ACES_REFERENCE` /
+    `Environment.TONE_MAPPER_ACES_REFERENCE` (value 5, appended after AgX),
+    `tonemap_aces_reference_inc.glsl` included by `tonemap.glsl`,
+    `tonemap_mobile.glsl` (specialization constant 18,
+    `TONEMAP_MOBILE_FLAG_TONEMAPPER_ACES_REFERENCE`, with
+    `TONEMAP_MOBILE_ADRENO_BUG` after it; it must stay last, now bit 20) and the
+    GLES3 `tonemap_inc.glsl`, plus its white in `environment_get_white()`.
+    If upstream adds a tonemapper, upstream's value wins (stock projects
+    save the number): move this one after it, in the enum, the bindings,
+    the shaders' `TONEMAPPER_ACES_REFERENCE` defines and the class
+    reference, and keep the Mobile flags in order. See
+    [docs/rendering/COLOR_SCIENCE.md](docs/rendering/COLOR_SCIENCE.md).
+  - Auto exposure histogram metering: `effects/luminance_histogram.glsl`,
+    `Luminance::luminance_histogram_metering()` and the `histogram`
+    storage buffer in `LuminanceBuffers`, the metering branch at the
+    `luminance_reduction()` call in `renderer_scene_render_rd.cpp` (gated on
+    `can_use_storage`), `RS::camera_attributes_set_auto_exposure_metering`
+    with enum `CameraAttributesAutoExposureMetering`, the storage's
+    `AutoExposureMetering`, and `CameraAttributes.auto_exposure_metering`,
+    `_low_percent`, `_high_percent`, `_darker_speed` (default metering
+    Histogram). Keep the stock average path intact as the Average mode; if
+    upstream changes `luminance_reduction()` or its call, port the change
+    to that path and keep the histogram path writing the same 1×1 texture.
+    See [docs/rendering/COLOR_SCIENCE.md](docs/rendering/COLOR_SCIENCE.md).
+  - The Piecewise tonemapper (Hable 2017): `ENV_TONE_MAPPER_PIECEWISE` /
+    `Environment.TONE_MAPPER_PIECEWISE` (value 6, after ACES Reference),
+    the five `tonemap_toe_*` / `tonemap_shoulder_*` Environment properties
+    and `RS::environment_set_tonemap_piecewise`, the curve solve
+    `_tonemap_piecewise_curve()` in `environment_storage.cpp`, and
+    `tonemap_piecewise_inc.glsl` included by `tonemap.glsl`,
+    `tonemap_mobile.glsl` (spec constant 19, flag `1 << 19`; the Adreno
+    flag moved to `1 << 20`) and the GLES3 `tonemap_inc.glsl`.
+    `TonemapParameters` holds eight floats, sent as `tonemapper_params`
+    plus `tonemapper_params2`: the Forward+ tonemap push constant is 128
+    bytes, the guaranteed limit. If upstream adds a field there, move the
+    curve into a uniform buffer rather than drop it; if upstream adds a
+    tonemapper, renumber ours after it in every place listed. See
+    [docs/rendering/COLOR_SCIENCE.md](docs/rendering/COLOR_SCIENCE.md#piecewise-tonemapper-implemented).
+  - Physically based atmosphere (Hillaire 2020): the twelve
+    `Environment.atmosphere_*` properties and
+    `RS::environment_set_atmosphere` (pass-throughs in `rendering_server.h`,
+    `rendering_server_default.h`, `rendering_method.h`,
+    `renderer_scene_cull.h`, `renderer_scene_render.h/.cpp`),
+    `AtmosphereSettings` with the CPU `transmittance()` in
+    `environment_storage.h/.cpp`; the `Atmosphere` tables and
+    `update_atmosphere()` in `sky.h/.cpp` (called from both
+    `render_forward_clustered.cpp` and `render_forward_mobile.cpp` before the
+    sky is set up) with `atmosphere.glsl`, `atmosphere_data_inc.glsl`,
+    `atmosphere_inc.glsl`; the sky shader's set 0 bindings 16-18
+    (`ATMOSPHERE_BINDING_FIRST_INDEX`) and composite after the brightness
+    multiply in `sky.glsl`; Forward+ render-pass bindings 53/54 (aerial
+    perspective, both in the normal and the SDFGI uniform set) with
+    `atmosphere_aerial_perspective_process()` in
+    `scene_forward_clustered_inc.glsl` and the per-channel fog
+    transmittance (`fog_t_gb`) in `scene_forward_clustered.glsl`;
+    `SCENE_DATA_FLAGS_USE_ATMOSPHERE` (`1 << 10`) and
+    `atmosphere_inv_ap_distance` (was `pad`) in `scene_data_inc.glsl` and
+    `render_scene_data_rd.h/.cpp`; the sun transmittance tint in
+    `LightStorage::update_light_buffers()`. If upstream takes binding 53/54
+    or flag bit 10, move ours. See
+    [docs/rendering/ATMOSPHERE.md](docs/rendering/ATMOSPHERE.md).
+  - Contact shadows from omni, spot and area lights (Forward+): the
+    positional light list (8 nearest by distance minus range) in
+    `RenderForwardClustered::_pre_opaque_render` and its extra layers and
+    passes in `_process_sscs`; `RenderDataRD::positional_contact_shadows`;
+    `LightInstance::contact_shadow_layer/contact_shadow_pass` with
+    `contact_shadows_begin()` and `light_instance_set_contact_shadow_layer()`
+    in `light_storage.h`, written to `LightData::sscs_index` (was `pad[0]`, C++
+    and `light_data_inc.glsl`) in `update_light_buffers()`;
+    `SSEffects::screen_space_contact_shadows()` taking a view-space `Vector4`
+    light (w = 0 direction, w = 1 position) and a range, with the clip
+    rectangle (`clip_rect` in the push constant and the shader's early exit)
+    and the shrunk dispatch; `positional_contact_shadow()` and
+    `USE_POSITIONAL_CONTACT_SHADOWS` in `scene_forward_clustered.glsl`, used
+    in the omni, spot and area shadow blocks of
+    `scene_forward_lights_inc.glsl`; the contact shadow properties no longer
+    hidden for non-directional lights in `Light3D::_validate_property`. If
+    upstream extends contact shadows to positional lights itself, take theirs
+    and keep the clip. See
+    [docs/rendering/CONTACT_SHADOWS.md](docs/rendering/CONTACT_SHADOWS.md).
+  - Forward+ specular occlusion table: the non-bent-normal branch of
+    `SPECULAR_OCCLUSION_DISABLED` in `scene_forward_clustered.glsl` samples
+    `specular_occlusion_lut` (`set = 0, binding = 21` in
+    `scene_forward_clustered_inc.glsl`), created from
+    `servers/rendering/storage/specular_occlusion_lut.h` in
+    `_update_render_base_uniform_set()` and freed in the destructor. The
+    header is generated by
+    `misc/lighting_test_project/tools/make_specular_occlusion_lut.py`.
+    If upstream takes binding 21, move ours; if upstream changes the stock
+    luminance heuristic, keep the table. See
+    [docs/rendering/MATERIAL_RESPONSE.md](docs/rendering/MATERIAL_RESPONSE.md#specular-occlusion).
   - The weather module (`modules/weather/`: wind, `Weather`, profiles, effects),
     the wind in `GrassField3D`'s default material and
     `PhysXCloth3D.use_global_wind`. See [WEATHER.md](WEATHER.md).
@@ -258,6 +538,10 @@ pin, patches or presets change.
 This build has its own version, separate from Godot's. It lives in
 `CUSTOM_VERSION` at the repository root (`MAJOR.MINOR.PATCH`). Godot's own
 `version.py` is never edited, so upstream merges stay clean.
+
+`version.py`'s `status` is upstream's (e.g. `rc`). A fork marker may follow
+it after a dot (`rc.reginleif`), and release names use only the part before
+the dot: `package_editor_win64.ps1` splits on `.` for the tag and title.
 
 - **MAJOR:** a change that breaks existing projects or removes a feature of
   this build.
@@ -359,7 +643,7 @@ expected log line.
 
 | Check | Command | Expect |
 | --- | --- | --- |
-| PhysX GPU, D3D12 | `--verbose --path <godot-physx-example> --quit-after 600` (and again with `--editor`) | `PhysX 5.10.0 initialized [GPU]` |
+| PhysX GPU, D3D12 | `--verbose --disable-vsync --path <godot-physx-example> --quit-after 600` (and again with `--editor`) | `PhysX 5.10.0 initialized [GPU]` |
 | Path tracer, Vulkan | The DDGI test project's room with `--pt=1`, `--rendering-driver vulkan` | Noisy path-traced image; no "Raytracing not supported" warning |
 | DDGI | The DDGI test project's interior with `--measure` | Renders and measures without errors |
 

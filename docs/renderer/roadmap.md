@@ -105,11 +105,15 @@ the CPU path.
   and shadow passes are unchanged. Scene cull eligibility: no visibility
   range or parent, not shadows-only, not exempt from culling.
 - 2.3 Compute pass per view (done, `gpu_instance_cull.glsl`): frustum (widened
-  for jitter) and camera layers from the table record (now 160 bytes with
-  world bounds and two per-instance bits, D028); writes the existing
+  for jitter) and camera layers from the table record (160 bytes with
+  world bounds and two per-instance bits, D028; 96 bytes since OD12 and OD13
+  in docs/optimization: the previous transform in its own table, no
+  lightmap UV scale); writes the existing
   176-byte `InstanceData` and appends to the bucket's indirect command.
   The scene shader reads it from binding 47 under a specialization bit
-  (D028), so it changes in one macro, not in its logic.
+  (D028), so it changes in one macro, not in its logic. Since 2026-11-27
+  (OD10 in docs/optimization) the shader builds that data itself from the
+  table, members and buckets (bindings 47, 49-51); the pass writes none.
 - 2.4 One indirect draw per bucket in the depth pre-pass and the opaque pass
   (done). Views with a motion list (temporal upscaling), reflection probes,
   mirrors, XR and debug draw modes use the CPU list. Multi-draw is Phase 3.
@@ -184,6 +188,12 @@ candidate before threading.
   vectors, convex points).
 - Acceptance: render CPU down with `lights_20k` and 4 cascades; identical
   render lists (debug hash) single vs multi-threaded.
+- Status 2026-12-06: 4.2 and 4.3 done (branch `dev-render-mt`): fill and
+  instance data of every pass in chunks on the WorkerThreadPool with an
+  ordered serial merge; `rendering/limits/forward_renderer/threaded_render_lists`
+  (on) and `..._validate` (debug: compares with an inline rerun). Acceptance
+  met: `lights_20k` 16.7 to 14.1 ms, lists identical. See
+  kb/project/parallel-render-lists.md. 4.4 and 4.5 open; the sort is next.
 
 ## Phase 5 - HZB and GPU LOD for table instances (P1)
 
@@ -287,14 +297,15 @@ breakdown:
 | # | Trick | Targets | State |
 | --- | --- | --- | --- |
 | G1 | HZB occlusion for every opaque mesh: CPU render list draws become HZB-tested indirect draws (`rendering/geometry/mesh_occlusion/enabled`) | Opaque colour pass of meshes the GPU paths do not take (lightmapped, skinned, fading, visibility range) | Done 2026-11-24 ([kb](../../kb/project/mesh-occlusion.md)) |
-| G2 | Content-adaptive variable rate shading: a compute pass writes the shading-rate image each frame from the previous frame's luminance contrast and motion (a new `VIEWPORT_VRS_ADAPTIVE` mode on top of the existing VRS attachment) | Opaque colour pass: valley 2-5% at ~47 dB PSNR (cheap materials), 3.6x on an expensive-shader floor | Done 2026-11-24 ([kb](../../kb/project/adaptive-vrs.md)); no motion term yet |
-| G3 | Two-pass occlusion for the depth pre-pass on all paths (5.2): draw what was visible last frame, build the HZB, draw only the newly visible rest; per-element history for the CPU list, per-member for the GPU path, per-instance for MultiMesh (CLOD has it) | Depth pre-pass (~1.1 ms) | MultiMesh done 2026-11-24 ([kb](../../kb/project/multimesh-two-pass.md)): street grid -9 to -11%, valley neutral (96-101%) after batching the selection dispatches. CPU list done 2026-11-24 (`mesh_occlusion/two_pass`, per-instance-slot history): 170 dense CPU-list meshes -11 to -45%. GPU path done 2026-11-24 (`gpu_instances/occlusion_two_pass`), neutral in the benches. CLOD's own two-pass is now a net loss ([kb](../../kb/project/clod-two-pass-zero-draws.md)): needs indirect-count draws |
-| G4 | Shadow caster culling against the camera (6.4): skip casters whose shadow volume cannot reach a visible receiver (camera HZB projected into light space); then HZB occlusion inside each shadow map | Shadows (0.87 ms) | Planned |
+| G2 | Content-adaptive variable rate shading: a compute pass writes the shading-rate image each frame from the previous frame's luminance contrast and motion (a new `VIEWPORT_VRS_ADAPTIVE` mode on top of the existing VRS attachment) | Opaque colour pass: valley 2-5% at ~47 dB PSNR (cheap materials), 3.6x on an expensive-shader floor | Done 2026-11-24 ([kb](../../kb/project/adaptive-vrs.md)); no motion term yet Default off again 2026-11-27 (D042) |
+| G3 | Two-pass occlusion for the depth pre-pass on all paths (5.2): draw what was visible last frame, build the HZB, draw only the newly visible rest; per-element history for the CPU list, per-member for the GPU path, per-instance for MultiMesh (CLOD has it) | Depth pre-pass (~1.1 ms) | MultiMesh done 2026-11-24 ([kb](../../kb/project/multimesh-two-pass.md)): street grid -9 to -11%, valley neutral (96-101%) after batching the selection dispatches. CPU list done 2026-11-24 (`mesh_occlusion/two_pass`, per-instance-slot history): 170 dense CPU-list meshes -11 to -45%. GPU path done 2026-11-24 (`gpu_instances/occlusion_two_pass`), neutral in the benches. CLOD's two-pass was a net loss ([kb](../../kb/project/clod-two-pass-zero-draws.md)); fixed 2026-11-27 by compact command streams drawn with a GPU count ([kb](../../kb/project/compact-clod-commands.md)): two_pass equals off on street and corner, +9% aerial; GPU frame 2.2-5.5x faster on Vulkan |
+| G4 | Shadow caster culling against the camera (6.4): skip casters whose shadow volume cannot reach a visible receiver (camera HZB projected into light space); then HZB occlusion inside each shadow map | Shadows (0.87 ms) | Receiver masks done 2026-11-27 ([kb](../../kb/project/shadow-receiver-culling.md)): directional cascades rendered every frame, GPU-path casters, adaptive; city GPU frame 17-22% faster with every cascade per frame, neutral with the default cache. Open: CPU list and MultiMesh casters, spot lights, HZB occlusion inside shadow maps |
 | G5 | Per-instance cluster LOD selection inside instanced draws, so meshes shared by many nodes (rocks, props) get cluster LOD and their instancing | Triangle count of repeated meshes ([kb](../../kb/project/clod-skipped-for-batched-elements.md)) | Done 2026-11-24 as per-instance elements (CLOD-eligible surfaces are not batched): street grid 14-37% faster. One instanced draw with per-instance cuts needs a per-command instance offset, which D3D12 lacks (base instance zeroed) |
-| G6 | Half-resolution and temporal post: SSR and SSAO/SSIL at half resolution with temporal accumulation by default where quality allows; glow and tonemap merged where possible | Post-processing (~0.8 ms) | Planned |
-| G7 | Light culling and shadow atlas scheduling at 128-2048 lights (Phase 7), positional shadow updates only when casters in range moved | Many-light scenes | Measure first |
-| G8 | DDGI and path tracer TLAS refit instead of rebuild when only transforms changed (Phase 9) | GI frames with moving objects | Measure first |
-| G9 | Bench scene with expensive materials behind occluders, for G1-G4 numbers | Evidence | Needed for G1's frame-time number |
+| G4b | Cluster LOD in shadow passes: each cascade, spot and cube face selects its own cut, error in shadow-map texels | Shadows of CLOD meshes (source triangles before) | Done 2026-11-27 ([kb](../../kb/project/shadow-clod.md)): shadow stage 9-11x faster, GPU frame 2.2-2.6x in `shadow_clod_bench` |
+| G6 | Half-resolution and temporal post: SSR and SSAO/SSIL at half resolution with temporal accumulation by default where quality allows; glow and tonemap merged where possible | Post-processing (~0.8 ms) | Checked 2026-11-27, nothing to change: SSR, SSAO and SSIL already default to half resolution upstream (`rendering/environment/*/half_size` true), and the tonemap pass already samples the glow mips (`tonemap.glsl`). Temporal accumulation by default would change the look (left to TAA, FSR2 and DLSS, which are explicit settings) |
+| G7 | Light culling and shadow atlas scheduling at 128-2048 lights (Phase 7), positional shadow updates only when casters in range moved | Many-light scenes | Started 2026-11-27: `light_bench`; lights over the limit keep the nearest ([kb](../../kb/project/light-cap-nearest.md)); cluster render buffer laid out for the used elements, 0.27 ms less at limit 4096 ([kb](../../kb/project/cluster-render-buffer-used-size.md)). Render-thread light fill halved 2026-11-27 ([kb](../../kb/project/light-fill-cpu.md)): 4096 lights 0.888 to 0.470 ms CPU, cached linear color, radix depth sort, instanced cluster draws. Positional shadows are already redrawn only when casters in range changed (upstream `make_shadow_dirty()`, `shadow_atlas_update_light()` versions). Done |
+| G8 | DDGI and path tracer TLAS refit instead of rebuild when only transforms changed (Phase 9) | GI frames with moving objects | Measured 2026-11-27: the rebuild is 0.09 ms (DDGI interior, 1080p). A refit is not done because NVIDIA recommends rebuilds. Static frames now skip the build ([kb](../../kb/project/tlas-static-skip.md)): 0.094 to 0.007 ms |
+| G9 | Bench scene with expensive materials behind occluders, for G1-G4 numbers | Evidence | Done 2026-11-27: `mesh_occlusion_bench.tscn` ([kb](../../kb/project/mesh-occlusion.md)); it found CPU-list batches too wide to occlude, now kept local: street GPU frame 1.043 to 0.570 ms, open view +0.017 ms; G4 has `shadow_receivers.tscn` |
 
 Not planned (still true): async compute (RD has one queue), mesh shaders
 (not in RD; CLOD covers the need), a visibility buffer (would replace

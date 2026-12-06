@@ -8,6 +8,15 @@ and are not repeated here.
 
 ## Many-instance bench (`instance_bench`)
 
+### Threaded render lists (Phase 4.2/4.3), 2026-12-06
+
+`--stages`, CPU path, Vulkan, 640x360, RTX 3060, 12 threads, medians of
+three alternating runs, sum of all stage markers, before / after:
+`massive_100k` 52.10 / 43.33 ms (Fill Instance Data 8.51 / 4.27, Fill
+Render List 7.10 / 3.35), `lights_20k` 16.73 / 14.11, `shared_20k`
+15.31 / 13.77, `unique_lod_2k` 1.94 / 1.86 (inline, below 4096). A/A
+spread 0.2-1.1 ms. Details: kb/project/parallel-render-lists.md.
+
 Scene: separate `MeshInstance3D` nodes on a 2 m grid, one shadowed
 directional light (4 splits, 200 m), plain colour background, linear tone
 mapping, 1280x720, VSync off. Static view: from one edge across the grid.
@@ -405,6 +414,33 @@ in-process A/B against the indirect draws: direct minus indirect -0.03 /
 floor. Left as suspects: the vertex shader's visible-ID load before the
 instance data (D029; D3D12 has no base instance), and anything per draw
 that only a GPU profiler capture of a cube face would show.
+
+### Cluster LOD in shadow passes, 2026-11-27
+
+`devtools/test/shadow_clod_bench.ps1`: 144 dense CLOD spheres (9.5 M
+source triangles, one mesh and material), sun with 4 splits, a spot and an
+omni cube light, 1920x1080, RTX 5070, source and CLOD shadow passes
+alternating, 2 x 240 frames, medians. ms, source -> CLOD
+([kb](../../kb/project/shadow-clod.md)):
+
+| View | GPU frame p50 | GPU frame p95 | Shadow stage p50 |
+| --- | --- | --- | --- |
+| Vulkan ground | 1.249 -> 0.483 | 1.593 -> 0.507 | 0.861 -> 0.095 |
+| Vulkan aerial | 1.428 -> 0.594 | 1.773 -> 0.620 | 0.932 -> 0.098 |
+| D3D12 ground | 1.412 -> 0.632 | 1.544 -> 0.640 | 0.858 -> 0.080 |
+| D3D12 aerial | 1.526 -> 0.691 | 1.714 -> 0.697 | 0.926 -> 0.091 |
+
+### Many lights: cluster render buffer, 2026-11-27
+
+`devtools/test/light_bench.ps1`: 1600 boxes, omni lights of range 6 in
+stages, 1920x1080, RTX 5070, Vulkan, 240 frames per stage, GPU frame p50
+in ms, before -> after laying out the cluster render buffer for the used
+elements ([kb](../../kb/project/cluster-render-buffer-used-size.md)):
+
+| Limit | 128 lights | 1024 lights | 4096 lights |
+| --- | --- | --- | --- |
+| 512 | 0.317 -> 0.307 | 0.507 -> 0.499 | 0.515 -> 0.507 (512 drawn) |
+| 4096 | 0.583 -> 0.309 | 0.890 -> 0.630 | 1.942 -> 1.715 |
 
 ### Open items found by the baseline
 

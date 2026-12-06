@@ -58,6 +58,18 @@ public:
 	virtual void set_surface_materials(const Vector<RID> &p_materials) = 0;
 	virtual void set_mesh_instance(RID p_mesh_instance) = 0;
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) = 0;
+	// set_transform() for many instances on several threads at once, each
+	// instance on one thread: called only between
+	// RendererSceneRender::geometry_instances_begin_concurrent_transforms()
+	// returning true and geometry_instances_end_concurrent_transforms().
+	// Returns true when the instance needs set_transform_concurrent_finish()
+	// on one thread after the end (for what must touch shared state). The
+	// default is for renderers that never return true from the begin.
+	virtual bool set_transform_concurrent(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
+		set_transform(p_transform, p_aabb, p_transformed_aabb);
+		return false;
+	}
+	virtual void set_transform_concurrent_finish() {}
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) = 0;
 	virtual void set_lod_bias(float p_lod_bias) = 0;
 	virtual void set_layer_mask(uint32_t p_layer_mask) = 0;
@@ -91,7 +103,14 @@ public:
 
 // Base implementation of RenderGeometryInstance shared by internal renderers.
 class RenderGeometryInstanceBase : public RenderGeometryInstance {
+	static uint64_t _next_serial();
+
 public:
+	// Unique for the process lifetime, never reused (unlike the pointer):
+	// identifies the instance in caches that outlive a frame (OSC-GI's
+	// per-instance lighting). Fork-specific, see CUSTOM_BUILD.md.
+	uint64_t serial = _next_serial();
+
 	// setup
 	uint32_t base_flags = 0;
 	uint32_t flags_cache = 0;

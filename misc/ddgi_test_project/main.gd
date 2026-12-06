@@ -21,6 +21,11 @@ extends Node3D
 ##   reflect  a showroom with a glossy floor, a mirror and a water pool
 ##            (planar reflections), metal spheres and a box-projected
 ##            reflection probe, a skylight, a moving light and ball
+##   texture  a closed room lit by the sun through a roof opening under an
+##            alpha-scissor leaf canopy (dappled light), with a checker
+##            textured floor and a striped poster (texture color bleeding)
+##   forest   400 trees with alpha-scissor leaf cards in the sun (foliage
+##            policy, cache memory); --trees=N
 
 const VIEWS := {
 	"room": [Vector3(0, 2.0, 3.6), Vector3(0, 1.6, -2.0)],
@@ -30,8 +35,10 @@ const VIEWS := {
 	"bleed": [Vector3(600.0, 1.6, -5.0), Vector3(600.0, 1.1, 2.0)],
 	"tunnel": [Vector3(800.0, 1.4, 4.5), Vector3(800.3, 1.0, -6.0)],
 	"reflect": [Vector3(1001.5, 1.7, 4.2), Vector3(1000.0, 0.9, -2.0)],
+	"texture": [Vector3(1203.3, 2.2, 3.3), Vector3(1199.0, 0.4, -1.5)],
+	"forest": [Vector3(1400.0, 2.0, 46.0), Vector3(1400.0, 3.0, 20.0)],
 }
-const VIEW_KEYS := ["room", "outdoor", "stress", "interior", "bleed", "tunnel", "reflect"]
+const VIEW_KEYS := ["room", "outdoor", "stress", "interior", "bleed", "tunnel", "reflect", "texture", "forest"]
 const GI_MODES := ["none", "sdfgi", "ddgi"]
 const DEBUG_MODE_COUNT := 7
 
@@ -80,6 +87,11 @@ func _ready() -> void:
 	_build_bleed(Vector3(600, 0, 0))
 	_build_tunnel(Vector3(800, 0, 0))
 	_build_reflect(Vector3(1000, 0, 0))
+	_build_texture(Vector3(1200, 0, 0))
+	# Only when asked for: its 2,800 instances would slow every view's
+	# ray tracing scene and change their benchmarks.
+	if args.get("view", "") == "forest":
+		_build_forest(Vector3(1400, 0, 0))
 
 	camera = Camera3D.new()
 	camera.fov = 60.0
@@ -125,6 +137,25 @@ func _apply_args() -> void:
 		ProjectSettings.set_setting("rendering/global_illumination/ddgi/gpu_time_budget_ms", float(args["budget"]))
 	if args.has("half"):
 		RenderingServer.gi_set_use_half_resolution(args["half"] == "1")
+	# --osc=1: turn OSC-GI on (project setting and environment). --osc_off=N:
+	# turn it off again after N frames (tests that its view state is freed).
+	if args.has("osc"):
+		var on: bool = args["osc"] == "1"
+		ProjectSettings.set_setting("rendering/global_illumination/osc_gi/enabled", on)
+		env.osc_gi_enabled = on
+		if on and args.has("osc_off"):
+			_osc_off_after(int(args["osc_off"]))
+	# --osc_set=name:value,...: OSC-GI project settings by name (quality 4 = Custom
+	# with the custom_* values), e.g. --osc_set=quality:4,custom_diffuse_history:16.
+	if args.has("osc_set"):
+		for pair in String(args["osc_set"]).split(","):
+			var kv := pair.split(":")
+			if kv.size() == 2:
+				var value: Variant = float(kv[1]) if kv[1].contains(".") else int(kv[1])
+				ProjectSettings.set_setting("rendering/global_illumination/osc_gi/" + kv[0], value)
+	# --osc_debug=1..4: OSC-GI debug view (islands, entries, direct only, single bounce).
+	if args.has("osc_debug"):
+		ProjectSettings.set_setting("rendering/global_illumination/osc_gi/debug_view", int(args["osc_debug"]))
 	# --apply_res=0..3: DDGI apply resolution (full, 1/2, 1/4, 1/8).
 	if args.has("apply_res"):
 		ProjectSettings.set_setting("rendering/global_illumination/ddgi/apply_resolution", int(args["apply_res"]))
@@ -162,6 +193,9 @@ func _apply_args() -> void:
 	env.pathtracing_samples_per_pixel = int(args.get("spp", "2"))
 	if args.has("bounces"):
 		env.pathtracing_max_bounces = int(args["bounces"])
+	# --diffuse_bounces=N: path tracer diffuse bounce limit (default 2); 8 for references.
+	if args.has("diffuse_bounces"):
+		ProjectSettings.set_setting("rendering/pathtracing/max_diffuse_bounces", int(args["diffuse_bounces"]))
 	env.pathtracing_denoiser = int(args.get("denoiser", "0"))
 	if args.has("msaa"):
 		vp.msaa_3d = int(args["msaa"]) # 0 off, 1 2x, 2 4x, 3 8x.
@@ -201,6 +235,16 @@ func _apply_args() -> void:
 		# Custom quality with this many probes traced per frame (other values as Medium).
 		ProjectSettings.set_setting("rendering/global_illumination/ddgi/quality", 4)
 		ProjectSettings.set_setting("rendering/global_illumination/ddgi/custom_probes_per_frame", int(args["ppf"]))
+	if args.has("custom"):
+		# Custom quality: rays per probe, probes per frame, irradiance and distance texels.
+		var c: PackedStringArray = args["custom"].split(",")
+		ProjectSettings.set_setting("rendering/global_illumination/ddgi/quality", 4)
+		ProjectSettings.set_setting("rendering/global_illumination/ddgi/custom_rays_per_probe", int(c[0]))
+		ProjectSettings.set_setting("rendering/global_illumination/ddgi/custom_probes_per_frame", int(c[1]))
+		ProjectSettings.set_setting("rendering/global_illumination/ddgi/custom_irradiance_texels", int(c[2]))
+		ProjectSettings.set_setting("rendering/global_illumination/ddgi/custom_distance_texels", int(c[3]))
+	if args.has("bclamp"):
+		ProjectSettings.set_setting("rendering/global_illumination/ddgi/brightness_clamp", float(args["bclamp"]))
 	_set_gi_mode(args.get("gi", "ddgi"))
 	_set_view(args.get("view", "room"))
 
@@ -228,6 +272,10 @@ func _set_view(p_view: String) -> void:
 		# _build_bleed()).
 		sun.rotation_degrees = Vector3(-30, 75, 0)
 		sun.light_energy = float(args.get("sun", "4.0"))
+	elif view == "texture":
+		# Steep, through the roof opening and the canopy (_build_texture()).
+		sun.rotation_degrees = Vector3(-62, 25, 0)
+		sun.light_energy = float(args.get("sun", "3.0"))
 	# The sun is for the outdoor and stress areas; the room is closed anyway.
 	_update_hud()
 
@@ -244,7 +292,8 @@ func _process(delta: float) -> void:
 	var capturing := args.has("shot") or args.has("bench") or args.has("measure") or args.has("weather")
 	var dt := 1.0 / 60.0 if capturing else delta
 	if animate:
-		time += dt
+		# --anim_speed=k: animation k times faster (moving-object tests).
+		time += dt * float(args.get("anim_speed", "1"))
 		for f in animated:
 			f.call(time)
 	elif jitter_object.is_valid():
@@ -253,6 +302,16 @@ func _process(delta: float) -> void:
 		_camera_path(dt)
 	elif not capturing:
 		_fly(delta)
+	# --churn=N: every N frames the outdoor area is freed and built again
+	# from new meshes and materials, as a level streamer unloads and loads
+	# cells (GI caches must free what they held and stay bounded).
+	if args.has("churn") and Engine.get_process_frames() % int(args["churn"]) == 0:
+		var old := get_node_or_null("Outdoor")
+		if old:
+			remove_child(old)
+			old.queue_free()
+			_build_outdoor(Vector3(200, 0, 0))
+			print("CHURN frame=%d" % Engine.get_process_frames())
 
 
 # Camera paths for moving-camera tests: through the outdoor area (scrolling
@@ -332,6 +391,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 # before the capture and saves the DDGIProbeData; --baked=path loads one with
 # --bake_mode=0|1|2 (dynamic, baked, baked + dynamic; default 1),
 # --bake_ls=0|1 (least-squares refinement of the bake; default 1).
+func _osc_off_after(p_frames: int) -> void:
+	for i in p_frames:
+		await get_tree().process_frame
+	env.osc_gi_enabled = false
+	print("OSC_OFF frame=%d" % Engine.get_process_frames())
+
+
 func _setup_volume() -> void:
 	if not args.has("volume"):
 		return
@@ -576,6 +642,11 @@ func _measure(p_frames: int) -> void:
 	# trace how fast the indirect light follows (with --trace_mean=1).
 	if args.has("sun_step") and sun:
 		sun.light_energy *= float(args["sun_step"])
+	# --anim_stop=1: the animation stops as the measurement starts, to trace
+	# how fast the light settles after objects stop moving (--trace_mean=1),
+	# or to compare the stopped pose with the path tracer.
+	if args.get("anim_stop", "0") == "1":
+		animate = false
 	# The emissive step test: the sphere jumps 4.5 m across the room. Prints
 	# how far the image still is from where it ends up (STEPERR: mean
 	# absolute difference to the mean of the last 30 frames, minus the noise
@@ -722,6 +793,9 @@ func _ddgi_pass_times() -> Dictionary:
 			key = "as"
 		elif name == "DDGI Done":
 			in_as = false
+		elif name.begins_with("OSC-GI ") and name != "OSC-GI Done":
+			in_as = false
+			key = "osc_" + name.trim_prefix("OSC-GI ").to_snake_case()
 		elif name.begins_with("DDGI "):
 			in_as = false
 			key = name.trim_prefix("DDGI ").to_snake_case()
@@ -739,6 +813,13 @@ func _mat(p_albedo: Color, p_roughness := 0.8, p_metallic := 0.0) -> StandardMat
 	m.albedo_color = p_albedo
 	m.roughness = p_roughness
 	m.metallic = p_metallic
+	# --lambert: Lambert diffuse (the path tracer's BRDF) instead of the
+	# default Burley, to compare the raster's direct light with it.
+	if args.has("lambert"):
+		m.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+	# --nospec: no specular reflection (direct light comparisons).
+	if args.has("nospec"):
+		m.metallic_specular = 0.0
 	return m
 
 
@@ -1040,6 +1121,125 @@ func _build_bleed(o: Vector3) -> void:
 		jitter_object = func() -> void:
 			step[0] += 1
 			ball.position.x += 0.0001 if step[0] % 2 == 0 else -0.0001
+
+
+# Textures and alpha test against the path tracer: a closed room 8 x 8 m
+# and 3 m high, lit only by the sun through a 2 x 2 m roof opening under a
+# leaf canopy (an alpha-scissor plane, half leaves, half holes). The floor
+# is an orange and white checker (0.5 m tiles), the back wall carries a
+# blue and yellow striped poster: their bounce light is the textures' mean
+# color, not the material's white.
+func _build_texture(o: Vector3) -> void:
+	var room := Node3D.new()
+	room.name = "Texture"
+	room.position = o
+	add_child(room)
+	var white := _mat(Color(0.8, 0.8, 0.8))
+	_box(room, Vector3(0, -0.5, 0), Vector3(9, 1, 9), white) # Base under the floor.
+	_box(room, Vector3(0, 1.5, -4.25), Vector3(9, 3, 0.5), white) # Back wall.
+	_box(room, Vector3(0, 1.5, 4.25), Vector3(9, 3, 0.5), white) # Front wall.
+	_box(room, Vector3(-4.25, 1.5, 0), Vector3(0.5, 3, 8), white) # Left wall.
+	_box(room, Vector3(4.25, 1.5, 0), Vector3(0.5, 3, 8), white) # Right wall.
+	# The roof around a 2 x 2 m opening at its center.
+	_box(room, Vector3(0, 3.15, -2.75), Vector3(9, 0.3, 3.5), white)
+	_box(room, Vector3(0, 3.15, 2.75), Vector3(9, 0.3, 3.5), white)
+	_box(room, Vector3(-2.75, 3.15, 0), Vector3(3.5, 0.3, 2), white)
+	_box(room, Vector3(2.75, 3.15, 0), Vector3(3.5, 0.3, 2), white)
+
+	# Checker floor: 16 x 16 tiles over 8 m.
+	var checker := Image.create(256, 256, false, Image.FORMAT_RGB8)
+	for y in 256:
+		for x in 256:
+			var on := ((x / 16) + (y / 16)) % 2 == 0
+			checker.set_pixel(x, y, Color(0.95, 0.45, 0.08) if on else Color(0.9, 0.9, 0.9))
+	checker.generate_mipmaps()
+	var floor_mat := _mat(Color.WHITE)
+	floor_mat.albedo_texture = ImageTexture.create_from_image(checker)
+	var floor_mesh := PlaneMesh.new()
+	floor_mesh.size = Vector2(8, 8)
+	var floor_mi := MeshInstance3D.new()
+	floor_mi.mesh = floor_mesh
+	floor_mi.material_override = floor_mat
+	floor_mi.position = Vector3(0, 0.001, 0)
+	room.add_child(floor_mi)
+
+	# Striped poster on the back wall, 6 x 2.4 m, 8 vertical stripes.
+	var stripes := Image.create(128, 64, false, Image.FORMAT_RGB8)
+	for y in 64:
+		for x in 128:
+			stripes.set_pixel(x, y, Color(0.1, 0.25, 0.85) if (x / 16) % 2 == 0 else Color(0.95, 0.8, 0.1))
+	stripes.generate_mipmaps()
+	var poster_mat := _mat(Color.WHITE)
+	poster_mat.albedo_texture = ImageTexture.create_from_image(stripes)
+	var poster_mesh := QuadMesh.new()
+	poster_mesh.size = Vector2(6, 2.4)
+	var poster := MeshInstance3D.new()
+	poster.mesh = poster_mesh
+	poster.material_override = poster_mat
+	poster.position = Vector3(0, 1.5, -3.99)
+	room.add_child(poster)
+
+	# Leaf canopy 0.3 m above the opening, both faces.
+	var canopy_mesh := PlaneMesh.new()
+	canopy_mesh.size = Vector2(4, 4)
+	var canopy := MeshInstance3D.new()
+	canopy.mesh = canopy_mesh
+	canopy.material_override = _leaf_material()
+	canopy.position = Vector3(0, 3.6, 0)
+	room.add_child(canopy)
+
+
+# Green disks (leaves) on a transparent texture, half covered: an
+# alpha-scissor material seen from both faces.
+func _leaf_material() -> StandardMaterial3D:
+	var leaves := Image.create(256, 256, false, Image.FORMAT_RGBA8)
+	leaves.fill(Color(0.2, 0.45, 0.1, 0.0))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in 90:
+		var c := Vector2(rng.randf() * 256.0, rng.randf() * 256.0)
+		var r := rng.randf_range(10.0, 22.0)
+		for y in range(int(c.y - r), int(c.y + r) + 1):
+			for x in range(int(c.x - r), int(c.x + r) + 1):
+				if Vector2(x, y).distance_to(c) <= r:
+					leaves.set_pixel(posmod(x, 256), posmod(y, 256), Color(0.2, 0.45, 0.1, 1.0))
+	leaves.generate_mipmaps()
+	var leaf_mat := _mat(Color.WHITE)
+	leaf_mat.albedo_texture = ImageTexture.create_from_image(leaves)
+	leaf_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	leaf_mat.alpha_scissor_threshold = 0.5
+	leaf_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return leaf_mat
+
+
+# Foliage: 400 trees on a 100 x 100 m ground in the sun, each a trunk and
+# six crossed leaf cards (alpha scissor, 3 x 3 m) in two layers: 2,400 leaf
+# surfaces as separate instances (foliage policy, cache memory).
+func _build_forest(o: Vector3) -> void:
+	var forest := Node3D.new()
+	forest.name = "Forest"
+	forest.position = o
+	add_child(forest)
+	_box(forest, Vector3(0, -0.5, 0), Vector3(100, 1, 100), _mat(Color(0.45, 0.4, 0.3)))
+	var bark := _mat(Color(0.35, 0.25, 0.15))
+	var leaf_mat := _leaf_material()
+	var card := QuadMesh.new()
+	card.size = Vector2(3, 3)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 99
+	for i in int(args.get("trees", "400")):
+		var p := Vector3(rng.randf_range(-48, 48), 0, rng.randf_range(-48, 48))
+		var h := rng.randf_range(3.0, 5.0)
+		_box(forest, p + Vector3(0, h * 0.5, 0), Vector3(0.3, h, 0.3), bark)
+		var turn := rng.randf() * PI
+		for layer in 2:
+			for k in 3:
+				var leaf := MeshInstance3D.new()
+				leaf.mesh = card
+				leaf.material_override = leaf_mat
+				leaf.position = p + Vector3(0, h + layer * 1.4, 0)
+				leaf.rotation = Vector3(0, turn + k * PI / 3.0 + layer * 0.5, 0)
+				forest.add_child(leaf)
 
 
 # A grid texture like a prototype level's: light tiles, dark lines.

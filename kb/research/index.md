@@ -37,6 +37,27 @@ ideas; check the license before taking any code.
 
 * [Cheap good-looking glass](/research/cheap-glass-shading.md) - blur-pyramid frosted glass (Doom), thin-walled panes, parallel-slab refraction (Cyberpunk), Beer-Lambert tint, depth test against foreground leaks
 
+# Dynamic GI, shipped and recent (read 2026-12-05)
+
+* [Adaptive Dynamic Global Illumination](/research/adaptive-ddgi.md) - pilot rays detect change, a short history and texel-center rays in changing regions, log encoding
+* [AMD GI-1.0](/research/amd-gi-1-0.md) - screen probes over a hash-grid world cache, shadow-preserving biased hysteresis, world light grid with reservoirs
+* [idTech 8 GI](/research/idtech8-gi.md) - visibility-only probe rays shaded in a world radiance cache, quarter-resolution final gather into SH, cascaded light grid
+* [AC Shadows ray traced GI](/research/ac-shadows-rtgi.md) - per-pixel rays over DDGI cascades, cached probe G-buffers re-lit, per-probe lighting scale, interior planes, probe AO
+
+# Data-oriented engine cores (read 2026-12-05)
+
+* [Unity DOTS, Unreal Mass, Bevy, Flecs](/research/data-oriented-engines.md) - chunk storage, change versions, command buffers, baking, depth-ordered transform propagation, Unity's ECS for all without breaking projects
+
 # What they mean for DDGI
 
 * [DDGI improvement proposals, ranked](/ddgi/improvements/index.md)
+
+# Rendering pipeline (read 2026-11-26)
+
+* [Mesh shaders](/research/mesh-shaders.md) - D3D12/Vulkan/Metal limits, vendor meshlet sizes, culling vs meshlet size, platform coverage, Godot RD PR 88934; D002 still holds
+* [O3DE Atom renderer](/research/o3de-atom-renderer.md) - frame graph transient aliasing and load/store elision, depth-binned tile light culling, CPU auto-instancing, job pipelining, shader variant fallback; ideas for this fork
+
+# Lighting and color (read 2026-12-06)
+
+* [O3DE Atom lighting, materials and color](/research/o3de-atom-lighting-color.md) - ACEScg working space, diffuseResponse split, Karis sphere specular (1.5-3x too bright), PCF/ESM shadows, log2 eye adaptation, ACES RRT+ODT default, Hillaire sky without multi-scattering LUT
+* [CRYENGINE: source not available](/research/cryengine-source-access.md) - source withdrawn or account-only, mirrors not used; manual facts: probe-only ambient, lux calibration against the scene key, filmic curve, SSDO, SVOGI

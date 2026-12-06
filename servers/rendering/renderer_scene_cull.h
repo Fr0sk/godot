@@ -463,7 +463,6 @@ public:
 	};
 
 	struct Instance {
-		RSE::InstanceType base_type;
 		RID base;
 
 		RID skeleton;
@@ -471,9 +470,6 @@ public:
 		RID material_overlay;
 
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
-
-		Transform3D transform;
-		bool teleported = false;
 
 		float lod_bias;
 
@@ -494,15 +490,10 @@ public:
 		bool dynamic_gi : 1; // Same as above for dynamic objects.
 		bool redraw_if_visible : 1;
 
-		Instance *lightmap = nullptr;
 		Rect2 lightmap_uv_scale;
 		int lightmap_slice_index;
 		uint32_t lightmap_cull_index;
 		Vector<Color> lightmap_sh; //spherical harmonic
-
-		AABB aabb;
-		AABB transformed_aabb;
-		AABB prev_transformed_aabb;
 
 		InstanceUniforms instance_uniforms;
 
@@ -510,9 +501,6 @@ public:
 
 		RID self;
 		//scenario stuff
-		DynamicBVH::ID indexer_id;
-		int32_t array_index = -1;
-		int32_t visibility_index = -1;
 		float visibility_range_begin = 0.0f;
 		float visibility_range_end = 0.0f;
 		float visibility_range_begin_margin = 0.0f;
@@ -522,14 +510,7 @@ public:
 		HashSet<Instance *> visibility_dependencies;
 		uint32_t visibility_dependencies_depth = 0;
 		float transparency = 0.0f;
-		Scenario *scenario = nullptr;
 		SelfList<Instance> scenario_item;
-
-		//aabb stuff
-		bool update_aabb;
-		bool update_dependencies;
-
-		SelfList<Instance> update_item;
 
 		AABB *custom_aabb = nullptr; // <Zylann> would using aabb directly with a bool be better?
 		float extra_margin;
@@ -542,10 +523,6 @@ public:
 		Vector<Color> lightmap_target_sh; //target is used for incrementally changing the SH over time, this avoids pops in some corner cases and when going interior <-> exterior
 
 		uint64_t last_frame_pass;
-
-		uint64_t version; // changes to this, and changes to base increase version
-
-		InstanceBaseData *base_data = nullptr;
 
 		SelfList<InstancePair>::List pairs;
 		uint64_t pair_check;
@@ -623,9 +600,32 @@ public:
 			}
 		}
 
+		// Hot block: what moving an instance reads and writes
+		// (instance_set_transform(), _update_dirty_instance()), together at
+		// the end, next to the RID validator that RID_Alloc stores after each
+		// element, so one moved instance touches few cache lines.
+		RSE::InstanceType base_type;
+		bool update_aabb;
+		bool update_dependencies;
+		bool teleported = false;
+		// Queued in _instance_update_rids and not updated yet. The parallel
+		// dirty instance update claims it with an atomic exchange, so an
+		// instance listed twice is updated once.
+		bool update_queued = false;
+		Transform3D transform;
+		AABB aabb;
+		AABB transformed_aabb;
+		AABB prev_transformed_aabb;
+		InstanceBaseData *base_data = nullptr;
+		Scenario *scenario = nullptr;
+		Instance *lightmap = nullptr;
+		uint64_t version; // changes to this, and changes to base increase version
+		DynamicBVH::ID indexer_id;
+		int32_t array_index = -1;
+		int32_t visibility_index = -1;
+
 		Instance() :
-				scenario_item(this),
-				update_item(this) {
+				scenario_item(this) {
 			base_type = RSE::INSTANCE_NONE;
 			cast_shadows = RSE::SHADOW_CASTING_SETTING_ON;
 			receive_shadows = true;
@@ -677,7 +677,58 @@ public:
 		}
 	};
 
-	mutable SelfList<Instance>::List _instance_update_list;
+	// The RIDs of the instances queued for update (Instance::update_queued),
+	// in order: the update queue, a dense array the update loop walks with
+	// prefetching. Stale entries (freed, or already updated) are skipped.
+	mutable LocalVector<RID> _instance_update_rids;
+	// A geometry tree has refit leaves whose ancestors are not recomputed yet
+	// (DynamicBVH::refit_leaf()); update_dirty_instances() finishes them.
+	mutable bool _geometry_refit_pending = false;
+	// The bytes of the hot block at the end of Instance (from base_type to
+	// visibility_index, plus padding): what a move and its update read.
+	static constexpr uint32_t INSTANCE_HOT_BYTES = 184;
+
+	// Parallel update of dirty instances: from DIRTY_INSTANCE_PARALLEL_MIN
+	// queued instances, worker threads update moved meshes and multimeshes
+	// (the per-instance work: AABB, BVH leaf, renderer transform, a check of
+	// their pairs) in chunks of DIRTY_INSTANCE_CHUNK, and the main thread
+	// does what touches shared state afterwards, in queue order. Other
+	// instances and other changes take the serial update. Measured in a
+	// release build (6 cores, 12 threads, moving meshes): chunks of 128 to
+	// 256 are fastest at 4000 instances (512: +5%, 2048: +45%) and all sizes
+	// are equal from 20k; with 256, parallel loses below ~1500 instances
+	// (0.40 against 0.42 ms) and wins from ~2000 (2500: 0.57 against 0.51).
+	static constexpr uint32_t DIRTY_INSTANCE_CHUNK = 256;
+	static constexpr uint32_t DIRTY_INSTANCE_PARALLEL_MIN = 2048;
+	enum MovedInstanceFlags : uint32_t {
+		MOVED_SET_TRANSFORM = 1, // The renderer has no concurrent transforms: set_transform() on the main thread.
+		MOVED_FINISH_TRANSFORM = 2, // set_transform_concurrent() asked for set_transform_concurrent_finish().
+		MOVED_SHADOW_DIRTY = 4, // Casts shadows: the lights it is paired with need their shadows redrawn.
+		MOVED_PAIR = 8, // The lights, probes or volumes it overlaps changed: pair again.
+		MOVED_SERIAL = 0x80000000, // Not for the parallel update: the serial update does all of it.
+	};
+	struct MovedInstance {
+		Instance *instance = nullptr;
+		uint32_t flags = 0;
+	};
+	struct DirtyInstanceChunk {
+		LocalVector<MovedInstance> follow_up; // Updated, with main-thread work left.
+		LocalVector<Instance *> serial; // Claimed but left to the serial update.
+	};
+	struct DirtyInstanceJob {
+		const RendererSceneCull *cull = nullptr;
+		const RID *rids = nullptr;
+		uint32_t count = 0;
+		bool concurrent_transforms = false;
+		DirtyInstanceChunk *chunks = nullptr;
+	};
+	mutable LocalVector<DirtyInstanceChunk> _dirty_instance_chunks;
+	static void _update_dirty_instances_chunk(void *p_job, uint32_t p_chunk);
+	void _update_dirty_instances_parallel(uint32_t p_count) const;
+	uint32_t _update_moved_instance_concurrent(Instance *p_instance, bool p_concurrent_transforms) const;
+	bool _instance_pairs_unchanged(const Instance *p_instance) const;
+	_FORCE_INLINE_ AABB _instance_bvh_aabb(const Instance *p_instance) const;
+	void _update_instance_pairs(Instance *p_instance) const;
 	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false) const;
 
 	struct InstanceGeometryData : public InstanceBaseData {
@@ -1174,6 +1225,8 @@ public:
 	virtual void instance_set_layer_mask(RID p_instance, uint32_t p_mask);
 	virtual void instance_set_pivot_data(RID p_instance, float p_sorting_offset, bool p_use_aabb_center);
 	virtual void instance_set_transform(RID p_instance, const Transform3D &p_transform);
+	virtual void instances_set_transforms(const RID *p_instances, const Transform3D *p_transforms, uint32_t p_count);
+	void _instance_set_transform(Instance *p_instance, const Transform3D &p_transform);
 	virtual void instance_attach_object_instance_id(RID p_instance, ObjectID p_id);
 	virtual void instance_set_blend_shape_weight(RID p_instance, int p_shape, float p_weight);
 	virtual void instance_set_surface_override_material(RID p_instance, int p_surface, RID p_material);
@@ -1252,6 +1305,9 @@ public:
 				Vector2 uv_scale;
 				// Kept from an earlier frame: not culled, not rendered.
 				bool reused = false;
+				// RenderShadowData::camera_receiver_near/far.
+				real_t camera_receiver_near = 0.0;
+				real_t camera_receiver_far = 0.0;
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;
@@ -1420,6 +1476,8 @@ public:
 	// Tonemap
 	PASS4(environment_set_tonemap, RID, RSE::EnvironmentToneMapper, float, float)
 	PASS2(environment_set_tonemap_agx_contrast, RID, float)
+	PASS6(environment_set_tonemap_piecewise, RID, float, float, float, float, float)
+	PASS13(environment_set_atmosphere, RID, bool, float, float, const Vector3 &, float, const Vector3 &, const Vector3 &, float, float, const Vector3 &, const Color &, bool)
 	PASS1RC(RSE::EnvironmentToneMapper, environment_get_tone_mapper, RID)
 	PASS1RC(float, environment_get_exposure, RID)
 	PASS3RC(float, environment_get_white, RID, bool, float)
@@ -1547,6 +1605,7 @@ public:
 	PASS4(environment_set_ddgi_volume, RID, bool, const Vector3 &, const Vector3 &)
 	PASS2(environment_set_ddgi_bounce_energy, RID, float)
 	PASS2(environment_set_ddgi_realtime_updates, RID, bool)
+	PASS2(environment_set_osc_gi_enabled, RID, bool)
 	PASS3(environment_set_ddgi_baked_data, RID, int, const Dictionary &)
 	PASS1R(Dictionary, ddgi_get_probe_data, const Ref<RenderSceneBuffers> &)
 	PASS1R(Dictionary, gpu_geometry_get_statistics, const Ref<RenderSceneBuffers> &)

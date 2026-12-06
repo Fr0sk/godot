@@ -43,15 +43,18 @@
 #include "servers/rendering/renderer_rd/forward_clustered/gpu_instance_table.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
+#include "servers/rendering/renderer_rd/render_gi_provider_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/gpu_instance_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/mesh_clod_select.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/mesh_hiz_occlude.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/mesh_hiz_reduce.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/mesh_occlusion.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/gpu_instance_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receivers.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
 #ifdef METAL_ENABLED
 #include "servers/rendering/renderer_rd/effects/metal_fx.h"
@@ -179,17 +182,34 @@ public:
 		MultiMeshCullBuffers multimesh_cull;
 		MultiMeshCullBuffers multimesh_shadow_cull;
 		struct MeshCLODBuffers {
+			// Command streams, 5-word indirect records in group_capacity slots
+			// at each surface's offset. Compact streams hold only the drawn
+			// groups, counted per surface in `counts`; otherwise every group has
+			// its record (zero instances when not drawn).
+			enum Stream {
+				STREAM_SELECTED, // `commands`: the selection's output.
+				STREAM_COLOR, // `color_commands`: selected minus HZB-occluded.
+				STREAM_PHASE1, // `depth_commands`: two-pass phase-1 depth.
+				STREAM_PHASE2, // `phase2_commands`: two-pass phase-2 depth.
+				STREAM_MAX,
+			};
 			RID commands;
 			RID inputs;
+			// One word per group: first index when selected, UINT32_MAX otherwise.
+			RID selection;
+			// STREAM_MAX regions of draw_capacity words: per-surface draw counts.
+			RID counts;
 			uint32_t group_capacity = 0;
 			uint32_t draw_capacity = 0;
 			RID occlusion_inputs;
 			uint32_t occlusion_capacity = 0;
 			bool active = false;
-			// Two-pass occlusion: phase-1 and phase-2 depth commands (same layout
-			// as `commands`), and one history word per group. History slots are
-			// keyed by surface cache and kept while the surface keeps its group
-			// count; a stale slot only costs a phase-2 draw.
+			bool compact = false;
+			RID color_commands;
+			// Two-pass occlusion: phase-1 and phase-2 depth commands, and one
+			// history word per group. History slots are keyed by surface cache
+			// and kept while the surface keeps its group count; a stale slot only
+			// costs a phase-2 draw.
 			RID depth_commands;
 			RID phase2_commands;
 			uint32_t pass_command_capacity = 0;
@@ -332,7 +352,17 @@ protected:
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
-	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, RID p_visible_ids = RID(), RID p_gpu_instances = RID(), RID p_gpu_instance_ids = RID());
+	// What the scene shader reads for GPU path draws (bindings 47 and 49 to
+	// 51, gpu_instance_data()): the instance table, a scenario's members and
+	// buckets, and its view flags. Invalid: no GPU path draws.
+	struct GPUInstanceBindings {
+		RID members;
+		RID buckets;
+		RID view;
+		bool is_valid() const { return members.is_valid() && buckets.is_valid() && view.is_valid(); }
+	};
+
+	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, RID p_visible_ids = RID(), const GPUInstanceBindings &p_gpu_instances = GPUInstanceBindings(), RID p_gpu_instance_ids = RID());
 	void _prepare_multimesh_culling(const RenderDataRD *p_render_data, RenderBufferDataForwardClustered *p_buffers);
 	void _prepare_multimesh_shadow_culling(RenderBufferDataForwardClustered *p_buffers);
 	// TAA and upscalers shift NDC x/y by the jitter (Projection::add_jitter_offset).
@@ -421,11 +451,60 @@ protected:
 	void _prepare_mesh_clod(const RenderDataRD *p_render_data, RenderBufferDataForwardClustered *p_buffers);
 	// Whether this frame's opaque list may draw cluster LOD (settings, view).
 	bool _mesh_clod_frame_enabled(const RenderDataRD *p_render_data, const RenderBufferDataForwardClustered *p_buffers) const;
+	// One surface's view for the selection kernel (Selection in mesh_clod_select.glsl).
+	struct MeshCLODInput {
+		float planes[6][4];
+		float camera_projection[4];
+		float forward_near[4];
+		uint32_t params[4];
+	};
+	struct MeshCLODWork {
+		RID groups;
+		uint32_t group_count = 0;
+		const RendererRD::MeshStorage::ClusterStreaming *streaming = nullptr;
+	};
+	// The selection's view of one pass: frustum planes, eye, pixels per world
+	// unit at distance 1 (orthographic: per world unit) and the error bound.
+	struct MeshCLODView {
+		Vector<Plane> planes;
+		Vector3 eye;
+		Vector3 forward;
+		float projection_scale = 0.0f;
+		float z_near = 0.0001f;
+		bool orthogonal = false;
+		float error_pixels = 1.0f;
+	};
+	bool _mesh_clod_make_input(const Transform3D &p_transform, const MeshCLODView &p_view, uint32_t p_group_count, uint32_t p_command_offset, MeshCLODInput &r_input) const;
+	bool _mesh_clod_pipelines();
+	void _mesh_clod_dispatch(const LocalVector<MeshCLODWork> &p_work, RID p_inputs, RID p_commands, RID p_selection, RID p_counts, RID p_statistics, bool p_compact);
+	// Cluster LOD in shadow passes (rendering/geometry/cluster_lod/shadows):
+	// each pass's eligible elements get a selection against the pass's view
+	// with the error in shadow map texels; all passes of a batch are selected
+	// in one compute list by _render_shadow_process() and drawn from one
+	// command buffer.
+	bool _mesh_clod_shadows_enabled() const;
+	void _mesh_clod_shadow_append(uint32_t p_from, uint32_t p_count, const Projection &p_projection, const Transform3D &p_transform, uint32_t p_height);
+	void _mesh_clod_shadow_dispatch();
 	struct MeshCLOD {
 		MeshClodSelectShaderRD shader;
 		RID version;
 		RID pipelines[2]; // Resident selection, and residency-aware selection for streamed surfaces.
 		bool multi_draw = false;
+		bool indirect_count = false; // RD::SUPPORTS_DRAW_INDIRECT_COUNT: compact command streams.
+		struct Shadow {
+			LocalVector<MeshCLODInput> inputs;
+			LocalVector<MeshCLODWork> work;
+			uint32_t total_groups = 0;
+			RID commands;
+			RID selection;
+			RID inputs_buffer;
+			RID counts;
+			RID statistics; // The kernel's counters; not read back (shadow passes have no CLOD statistics).
+			uint32_t group_capacity = 0;
+			uint32_t draw_capacity = 0;
+			bool compact = false;
+			bool active = false; // Selected for this batch's passes.
+		} shadow;
 	} mesh_clod;
 	// HZB shared by CLOD and MultiMesh occlusion. _hzb_possible() is the cheap
 	// part of the conditions, known before culling; _setup_hzb() runs before the
@@ -468,7 +547,9 @@ protected:
 	struct MeshHiZ {
 		MeshHizReduceShaderRD reduce_shader;
 		RID reduce_version;
-		RID reduce_pipelines[2];
+		// mesh_hiz_reduce.glsl: [first level ? 0 : 1][levels per dispatch - 1].
+		static constexpr uint32_t REDUCE_LEVELS = 4;
+		RID reduce_pipelines[2][REDUCE_LEVELS];
 		MeshHizOccludeShaderRD occlude_shader;
 		RID occlude_version;
 		RID occlude_pipeline;
@@ -480,6 +561,7 @@ protected:
 
 	struct RenderListParameters;
 	struct GeometryInstanceSurfaceDataCache;
+	class GeometryInstanceForwardClustered;
 
 	struct BestFitNormal {
 		BestFitNormalShaderRD shader;
@@ -499,6 +581,8 @@ protected:
 		RID lut1_texture;
 		RID lut2_texture;
 	} ltc;
+
+	RID specular_occlusion_lut; // 3D, from specular_occlusion_lut.h.
 
 	enum PassMode {
 		PASS_MODE_COLOR,
@@ -542,6 +626,8 @@ protected:
 		bool use_material_feedback = false;
 		RID multimesh_cull_commands;
 		RID mesh_clod_commands;
+		RID mesh_clod_counts; // Compact CLOD streams: per-surface draw counts (invalid: one record per group).
+		uint32_t mesh_clod_count_offset = 0; // Bytes: the stream's region in mesh_clod_counts.
 		bool depth_phase2_only = false; // Draw only CLOD and GPU-culled MultiMesh elements (phase-2 depth of two-pass occlusion).
 		RID gpu_instance_commands; // GPU path draw buckets' indirect commands.
 		RID mesh_occlusion_commands; // CPU list elements tested against the HZB: one command per element.
@@ -743,6 +829,12 @@ protected:
 
 		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_MOTION"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY") };
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
+		// Shrinking the instance buffers (grow_instance_buffer()): the most
+		// elements a frame needed, the frame, and how many frames in a row
+		// needed less than a quarter of the buffer.
+		uint32_t instance_buffer_peak[RENDER_LIST_MAX] = {};
+		uint64_t instance_buffer_peak_frame[RENDER_LIST_MAX] = {};
+		uint32_t instance_buffer_low_frames[RENDER_LIST_MAX] = {};
 
 		LightmapCaptureData *lightmap_captures = nullptr;
 		uint32_t max_lightmap_captures;
@@ -782,7 +874,7 @@ protected:
 			// GPU path draws of the pass (invalid: none).
 			RID gpu_commands;
 			RID gpu_ids;
-			RID gpu_instances;
+			GPUInstanceBindings gpu_instances;
 			uint32_t gpu_batch_pass = UINT32_MAX; // Its slot in the shadow batch, until _gpu_instances_shadow_flush() sets the buffers.
 		};
 
@@ -825,6 +917,7 @@ protected:
 		uint32_t multimesh_cull_lod; // GPU LOD level count << 24 | visible IDs reserved per level.
 		uint32_t multimesh_cull_last_lod; // Index LOD of the last GPU LOD level; level 0 is lod_index.
 		uint32_t mesh_clod_offset;
+		uint32_t mesh_clod_draw; // The surface's index in the CLOD selection (its draw count slot).
 		uint32_t gpu_bucket; // GPU path draw bucket (UINT32_MAX: none); its indirect command.
 		uint32_t gpu_first; // The bucket's first record in the GPU path's instance data.
 	};
@@ -836,11 +929,114 @@ protected:
 	_FORCE_INLINE_ void _render_list_template(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element);
 	void _render_list(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element);
 	void _render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags = RD::DRAW_DEFAULT_ALL, const Vector<Color> &p_clear_color_values = Vector<Color>(), float p_clear_depth_value = 0.0, uint32_t p_clear_stencil_value = 0, const Rect2 &p_region = Rect2());
+	// Points a render list at one CLOD command stream (none if CLOD is not active).
+	static void _set_mesh_clod_stream(RenderListParameters &r_params, const RenderBufferDataForwardClustered *p_buffers, uint32_t p_stream);
 
 	// Whether an opaque list surface may draw cluster LOD (instance, material, resident data).
 	bool _mesh_clod_surface_eligible(const GeometryInstanceSurfaceDataCache *p_surface) const;
-	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true, bool p_unbatch_clod = false);
+	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true, bool p_unbatch_clod = false, bool p_local_batches = false);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_alpha_only = false);
+
+	/* Threaded render list preparation (renderer roadmap phase 4) */
+
+	// Both fills split their work into chunks that worker threads run in any
+	// order. Each chunk writes only its own instances, surfaces and elements,
+	// plus outputs of its own; a serial merge on the render thread then
+	// combines those in chunk order. The result is the same as one chunk run
+	// on the render thread, so lists, sort order and draw batches do not
+	// depend on the thread count. The inline (unthreaded) path runs the same
+	// code as one chunk, so the two cannot drift apart.
+
+	// Instances or elements per chunk: one chunk is about 0.05-0.1 ms of work,
+	// far longer than handing it to a worker, and short enough to balance.
+	static constexpr uint32_t RENDER_LIST_CHUNK_SIZE = 1024;
+	// Calls with fewer instances or elements stay on the render thread: waking
+	// the workers and waiting for the last one costs more than it saves.
+	static constexpr uint32_t RENDER_LIST_THREADED_MINIMUM = 4096;
+
+	// scene_state.used_* flags a chunk sets, merged with OR.
+	enum RenderListUsedFlags : uint32_t {
+		RENDER_LIST_USED_SSS = 1 << 0,
+		RENDER_LIST_USED_SCREEN_TEXTURE = 1 << 1,
+		RENDER_LIST_USED_NORMAL_TEXTURE = 1 << 2,
+		RENDER_LIST_USED_DEPTH_TEXTURE = 1 << 3,
+		RENDER_LIST_USED_LIGHTMAP = 1 << 4,
+		RENDER_LIST_USED_OPAQUE_STENCIL = 1 << 5,
+	};
+
+	// One chunk of _fill_render_list: a range of instances and what it adds.
+	struct FillRenderListChunk {
+		// Where added surfaces go: [0] the filled list, [1] alpha, [2] motion.
+		// The inline path points these at the render lists themselves; worker
+		// chunks point them at own_lists, appended in chunk order afterwards.
+		LocalVector<GeometryInstanceSurfaceDataCache *> *lists[3] = {};
+		LocalVector<GeometryInstanceSurfaceDataCache *> own_lists[3];
+		// Instances asking for a lightmap capture, in list order. Capture
+		// slots are numbered across the whole list, so the merge hands them
+		// out (and takes the request back from those past the last slot).
+		LocalVector<GeometryInstanceForwardClustered *> captures;
+		uint64_t primitives = 0; // For the render info, when counted.
+		uint32_t used_flags = 0; // RenderListUsedFlags.
+		uint32_t from = 0;
+		uint32_t to = 0;
+	};
+
+	// The inputs every chunk of one _fill_render_list call shares.
+	struct FillRenderListParams {
+		RenderListType render_list = RENDER_LIST_OPAQUE;
+		const RenderDataRD *render_data = nullptr;
+		PassMode pass_mode = PASS_MODE_COLOR;
+		bool using_sdfgi = false;
+		bool using_opaque_gi = false;
+		bool using_motion_pass = false;
+		bool alpha_only = false;
+		bool count_primitives = false;
+		Plane near_plane;
+		float z_max = 0.0;
+		// The culled instances, then either the GPU path's listed instances or
+		// those that left it during this render.
+		uint32_t listed_count = 0;
+		const PagedArray<RenderGeometryInstance *> *gpu_listed = nullptr;
+		const LocalVector<GeometryInstanceForwardClustered *> *gpu_left = nullptr;
+		FillRenderListChunk *chunks = nullptr;
+		// Outputs of the merge: surfaces each target list gained, and the
+		// lightmap capture slots filled.
+		uint32_t added[3] = {};
+		uint32_t lightmap_captures_used = 0;
+	};
+	LocalVector<FillRenderListChunk> fill_render_list_chunks;
+
+	_FORCE_INLINE_ void _fill_render_list_instance(const FillRenderListParams &p_params, GeometryInstanceForwardClustered *p_instance, FillRenderListChunk &r_chunk);
+	void _fill_render_list_chunk_task(uint32_t p_chunk, FillRenderListParams *p_params);
+	// Fills the lists from all instances, threaded or inline, and merges the
+	// chunks. Returns the primitives to add to the render info.
+	uint64_t _fill_render_list_run(FillRenderListParams &p_params, uint32_t p_total_count, bool p_threaded);
+
+	// Per element of _fill_instance_data: what the serial batching scan needs.
+	enum InstanceBatchFlags : uint8_t {
+		INSTANCE_BATCH_GPU_BREAK = 1 << 0, // An earlier pass's GPU path draw: ends a run, has no instance data.
+		INSTANCE_BATCH_CANT_REPEAT = 1 << 1, // Never shares a draw with a neighbor.
+		INSTANCE_BATCH_KEY_MATCH = 1 << 2, // Same sort keys, lightmap specular and mirror as the element before it.
+		INSTANCE_BATCH_FEEDBACK = 1 << 3, // Its material feedback index is looked up serially (texture streaming).
+	};
+
+	// The inputs every chunk of one _fill_instance_data call shares.
+	struct FillInstanceDataParams {
+		RenderListType render_list = RENDER_LIST_OPAQUE;
+		uint32_t offset = 0;
+		uint32_t element_total = 0;
+		uint32_t earlier_elements = 0;
+		bool unbatch_clod = false;
+		bool local_batches = false;
+	};
+	LocalVector<uint8_t> instance_batch_flags; // InstanceBatchFlags per element.
+	LocalVector<AABB> instance_batch_boxes; // Per element, for local batches only.
+
+	_FORCE_INLINE_ void _fill_instance_data_element(const FillInstanceDataParams &p_params, uint32_t p_index);
+	void _fill_instance_data_chunk_task(uint32_t p_chunk, FillInstanceDataParams *p_params);
+	// Writes every element's instance data and draw batches, threaded or
+	// inline. Returns the draw calls to add to the render info.
+	uint32_t _fill_instance_data_run(const FillInstanceDataParams &p_params, bool p_threaded);
 
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 
@@ -980,6 +1176,8 @@ protected:
 		virtual void _mark_dirty() override;
 
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+		virtual bool set_transform_concurrent(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+		virtual void set_transform_concurrent_finish() override;
 		virtual void set_layer_mask(uint32_t p_layer_mask) override;
 		virtual void set_lod_bias(float p_lod_bias) override;
 		virtual void reset_motion_vectors() override;
@@ -1021,6 +1219,12 @@ protected:
 	// Instances that moved or teleported and have not aged out yet: the
 	// motion age-out visits these, not every instance the GPU path draws.
 	LocalVector<GeometryInstanceForwardClustered *> motion_instances;
+	// Concurrent transforms (geometry_instances_begin_concurrent_transforms()):
+	// motion_instances is grown by the most instances beforehand and the
+	// threads take its entries with this counter.
+	uint64_t concurrent_transform_frame = 0;
+	std::atomic<uint32_t> concurrent_motion_count = { 0 };
+	std::atomic<bool> concurrent_moved = { false };
 	_FORCE_INLINE_ void _motion_instance_add(GeometryInstanceForwardClustered *p_instance) {
 		if (p_instance->motion_index == UINT32_MAX) {
 			p_instance->motion_index = motion_instances.size();
@@ -1043,6 +1247,8 @@ protected:
 	/* GPU instance table (rendering/geometry/gpu_instance_table/*) */
 
 	GPUInstanceTable gpu_instance_table;
+	GPUInstancePrevTable gpu_instance_prev_table;
+	LocalVector<uint32_t> gpu_instance_prev_entries; // Indexed by slot; the slot's previous transform entry, or UINT32_MAX.
 	LocalVector<GeometryInstanceForwardClustered *> gpu_instance_owners; // Indexed by slot; null when free.
 	bool gpu_instance_table_active = false;
 	uint64_t gpu_instance_table_frame = UINT64_MAX; // Last frame a validation was requested.
@@ -1058,7 +1264,9 @@ protected:
 			gpu_instance_table.mark_dirty(p_slot);
 		}
 	}
-	void _gpu_instance_table_build_record(uint32_t p_slot, GPUInstanceTable::Record &r_record) const;
+	// Returns whether the previous transform (r_prev_transform) differs from the transform.
+	bool _gpu_instance_table_build_record(uint32_t p_slot, GPUInstanceTable::Record &r_record, float *r_prev_transform) const;
+	void _gpu_instance_table_release_prev(uint32_t p_slot);
 	void _update_gpu_instance_table();
 
 	/* GPU path for eligible instances (rendering/geometry/gpu_instances/*, gpu_instances.cpp) */
@@ -1165,7 +1373,7 @@ protected:
 			uint32_t visible_capacity = 0; // In words.
 			uint32_t pass_capacity = 0;
 		} shadow_batch;
-		RID output_buffer; // InstanceData per member, written per view.
+		RID view_buffer; // The view flags gpu_instance_data() reads, written per camera view.
 		RID ids_buffer; // Members drawn per bucket level, written per view.
 		// HZB occlusion: the colour passes' commands and IDs (same layout as
 		// commands_buffer and ids_buffer), and the test's camera.
@@ -1222,8 +1430,45 @@ protected:
 		uint32_t command_offset;
 		uint32_t ids_offset;
 		uint32_t visible_offset;
-		uint32_t pad[3];
+		uint32_t receiver_grid; // Index into shadow_receivers.grids, or UINT32_MAX.
+		uint32_t pad[2];
 	};
+
+	// Receiver culling of directional shadow casters on the GPU path
+	// (shadow_receivers.glsl, kb shadow-receiver-culling). The camera's depth
+	// pyramid of this render, when built before the shadow passes, and one
+	// receiver mask per cascade that the GPU path draws.
+	static constexpr uint32_t SHADOW_RECEIVER_GRID_SIZE = 64; // RECEIVER_GRID_SIZE.
+	static constexpr uint32_t SHADOW_RECEIVER_GRID_WORDS = 64 * 64 + 2 * 8 * 8; // RECEIVER_GRID_WORDS.
+	static constexpr uint32_t SHADOW_RECEIVER_GRID_FLOATS = 5 * 4; // RECEIVER_GRID_VEC4S.
+	static constexpr uint32_t SHADOW_RECEIVER_MAX_GRIDS = 64; // Cascades of every directional light, with room.
+	static constexpr uint32_t SHADOW_RECEIVER_MAX_BOXES = 4096; // More transparent instances: volumetric fog's mode.
+	struct ShadowReceivers {
+		// Set by _build_hzb() for a single-view camera render without MSAA
+		// (the depth pre-pass is complete before the shadow passes), cleared
+		// when a render starts.
+		bool view_valid = false;
+		RID depth_texture;
+		Size2i size; // Internal size in pixels.
+		Projection cam_projection;
+		Transform3D cam_transform;
+		bool volumetric_fog = false;
+
+		LocalVector<float> grids; // SHADOW_RECEIVER_GRID_FLOATS per grid.
+		LocalVector<float> boxes; // World AABB minimum and maximum, 8 floats per box.
+		ShadowReceiversShaderRD shader;
+		RID version;
+		RID pipelines[2]; // Tiles, transparent boxes.
+		RID cells_buffer;
+		uint32_t cells_capacity = 0; // Grids.
+		RID grids_buffer;
+		uint32_t grids_capacity = 0; // Grids.
+		RID boxes_buffer;
+		uint32_t boxes_capacity = 0; // Boxes.
+	} shadow_receivers;
+	uint32_t _shadow_receiver_grid(const RenderShadowData *p_shadow_data, const RenderSceneDataRD &p_scene_data);
+	bool _build_shadow_receivers(); // False: no masks could be built (the passes must not use theirs).
+
 	// The GPU path's shadow passes since the last _render_shadow_process():
 	// their LOD inputs and offsets, and their visible bits.
 	LocalVector<GPUInstanceShadowPassData> gpu_instances_shadow_batch;
@@ -1320,6 +1565,11 @@ protected:
 		uint32_t shadow_primitives = 0;
 		uint64_t shadow_frame = UINT64_MAX; // The frame the shadow sums are of.
 		uint64_t frame = 0;
+		// Shadow receiver masks: the casters tested and the primitives culled
+		// in the last render that built masks, and the last frame that built them.
+		uint32_t receivers_tested = 0;
+		uint32_t receivers_culled_primitives = 0;
+		uint64_t receivers_frame = 0;
 	};
 	HashMap<uint64_t, GPUInstanceViewInfo> gpu_instances_view_info;
 	uint64_t gpu_instances_view_key = 0;
@@ -1360,6 +1610,7 @@ protected:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
+				uint32_t use_ddgi_probe_capture : 1; // Reflection probes captured with DDGI light.
 			};
 		};
 	};
@@ -1496,7 +1747,7 @@ protected:
 	void _process_ssil(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections, const Transform3D &p_transform);
 	void _process_ssr(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_slices, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_transform);
 	void _process_planar_reflections(RenderDataRD *p_render_data, const RID *p_normal_slices);
-	void _process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, float p_taa_frame_count);
+	void _process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const LocalVector<RID> &p_positional_contact_shadows, const RenderShadowData *p_render_shadows, float p_taa_frame_count);
 	void _copy_framebuffer_to_ss_effects(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr);
 	void _setup_lights_cluster_decals(RenderDataRD *p_render_data, uint32_t &r_directional_light_count, uint32_t &r_positional_light_count);
 	void _pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices);
@@ -1565,6 +1816,13 @@ protected:
 	// their resources (data, probes, irradiance, distance) if so.
 	bool _probe_capture_ddgi(const RenderDataRD *p_render_data, RID r_resources[4]);
 	bool ddgi_active_this_frame = false;
+	// A registered RenderGIProviderRD (module GI, OSC-GI) owns this view's GI
+	// buffers; set around _pre_opaque_render() like ddgi_active_this_frame.
+	bool gi_provider_active_this_frame = false;
+	// Builds the view's ray tracing scene for the GI provider (implemented by
+	// RenderForwardClusteredPT, which owns RenderRaytracing). False without
+	// ray tracing.
+	virtual bool _gi_provider_build_raytracing(RenderDataRD *p_render_data, RenderGIRaytracingSceneRD &r_scene) { return false; }
 
 	// Planar reflections selected for the view being rendered (set in _render_scene()).
 	bool planar_reflections_active = false;
@@ -1601,6 +1859,8 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) override;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
+	virtual bool geometry_instances_begin_concurrent_transforms(uint32_t p_max_count) override;
+	virtual void geometry_instances_end_concurrent_transforms() override;
 
 	virtual bool gpu_instances_begin_cull() override;
 

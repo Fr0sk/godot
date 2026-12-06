@@ -32,6 +32,48 @@ short; details go in the linked files.
 
 ## Benchmark findings
 
+- 2026-12-05 (`dev-perf`, D4): Node3D transform state lives in rows of
+  `Node3DTransformTable` while in a tree; propagation and
+  `get_global_transform()` walk rows (deep 100k -41%). A row must hold
+  everything a walk reads: splitting transforms from the dirty bits made
+  every node two cache misses (+43%).
+- 2026-12-05 (D4): CanvasItem has the same table
+  (`CanvasItemTransformTable`); Node2D's local transform is in the row.
+  Rows are taken in the base class's ENTER_TREE, so every subclass
+  (editor, plugin, script, GDExtension) is in the table automatically.
+- 2026-12-05 (D4b): process lists hold `NodeProcessTable` rows (flags,
+  priorities, resolved mode, owner; every node has one from constructor to
+  destructor). The loop touches a node only to notify it; prefetch the
+  script instance or script nodes lose what the old reads hid.
+- 2026-12-05 (D5, D6): transform rows live from constructor to destructor
+  (no copy in the node); a move with 4096+ child rows propagates on the
+  worker threads; MeshInstance3D and friends are render links, queued by
+  row and turned into render batch entries on the workers; concurrent
+  global evaluation has one writer per row (`DIRTY_EVALUATING_GLOBAL`),
+  which also fixes an upstream thread-group race. heavy2d "+10%" in release
+  turned out to be a per-run layout mode (40.4 or 47.2 ms), not a
+  regression. Details in kb/project/data-driven-core-plan.md.
+- 2026-12-05: render links in 512-row tasks from 4096 rows (release
+  sweep); the scene cull refits the geometry BVH (`DynamicBVH::refit_leaf()`,
+  `refit_end()`) instead of reinserting each moved leaf: windowed release
+  parents 100k 76.8 to 40.5 ms. Then the dirty instance update runs on the
+  worker threads from 2048 instances (moved meshes; the rest and the
+  shared-state follow-ups stay serial): 100k 41.1 to 22.8 ms, 20k 7.5 to
+  4.15. Next on the main thread: the script's `rotate_y()` and the serial
+  dirty marking in `_propagate_transform_rows()`.
+
+- 2026-12-05 (`dev-perf`): moved VisualInstance3D nodes send their render
+  transforms in one batch per flush (`SceneTree::queue_render_instance_transform()`,
+  `RenderingServer::instances_set_transforms()`), with prefetched cull
+  loops and flush: `heavy` 20k visual 20.7 to 17.3 ms. Details in
+  [kb/project/data-driven-core-plan.md](../../kb/project/data-driven-core-plan.md).
+
+- 2026-12-06 (`dev-render-mt`): creating instantiate's nodes on worker
+  threads is slower past 3 tasks (40 ms serial, 35 on 3, 55 on 6-12 per
+  100k nodes);
+  serial profile: constructor 51%, off-tree parent link 26%, groups 13%.
+  [kb/project/parallel-node-creation-measured.md](../../kb/project/parallel-node-creation-measured.md).
+
 - Profiles (core branch): children cache rebuilds 5.8% and group add
   scans 2.0% of a node-churn main thread; allocations 14.6% of scene
   instancing (signals, renderer tracking, ClassDB creation).
@@ -48,6 +90,13 @@ short; details go in the linked files.
 
 - Group scans were the whole quadratic cost: after M1 and M3, `churn` at
   100k is 97.1 to 9.05 ms, `instance` 2,000 to 247 ms.
+
+- 2026-11-27 (engine performance brief, `docs/optimization/`): the M6
+  prefetch missed the script instance pointer, the script instance and
+  Node3D's local transform; GDScript notifications allocated per call.
+  `script` 100k 36.1 to 23.6 ms. Adding prefetches for every node slows
+  `native` at 100k: extra lines only for scripted nodes
+  ([kb/project/process-loop-misses.md](../../kb/project/process-loop-misses.md)).
 
 ## Known issues
 

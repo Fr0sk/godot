@@ -21,7 +21,8 @@
 #define RT_PARAM_DENOISER 3 // rt_params[0].w - Denoiser selection (0=none, 1=DLSS RR)
 // Indices 4-8: volumetric fog (raytracing_common_inc.glsl)
 #define RT_PARAM_DDGI_TRACE 9 // rt_params[2].y - 1 when this dispatch traces DDGI probe rays
-// Indices 10-12 reserved for future use
+#define RT_PARAM_MAX_DIFFUSE_BOUNCES 10 // rt_params[2].z - Diffuse bounce limit (0 = MAX_DIFFUSE_BOUNCES)
+// Indices 11-12 reserved for future use
 #define RT_PARAM_EMISSIVE_MESH_COUNT 13 // rt_params[3].y - Number of emissive meshes sampled as lights
 #define RT_PARAM_LIGHT_COUNT 14 // rt_params[3].z - Number of active lights in light buffer
 #define RT_PARAM_FRAME_INDEX 15 // rt_params[3].w - Frame counter for temporal variation
@@ -191,6 +192,8 @@ const uint FLAG_VERTEX_DISPLACED = 16u;
 const uint FLAG_DOUBLE_SIDED = 32u;
 // The instance keeps moving (TLAS instance mask 0x80, see rt_cull_mask()).
 const uint FLAG_MOVING = 64u;
+// The instance is not forced opaque: rays alpha test it.
+const uint FLAG_ALPHA_TESTED = 128u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

@@ -22,10 +22,21 @@ The built-in level streamer (`modules/level_streaming/`) is described in
 [docs/level-streaming.md](docs/level-streaming.md), with its acceptance
 test. Run that test after changing the module or the export hook.
 
+OSC-GI, the on-surface radiance cache GI (`modules/osc_gi/`, in
+development), has its own rules in
+[modules/osc_gi/AGENTS.md](modules/osc_gi/AGENTS.md) and docs in
+[modules/osc_gi/docs](modules/osc_gi/docs/README.md). Read both first.
+
 GPU-driven renderer work (Forward+ modernization) is tracked in
 [docs/renderer/MEMORY.md](docs/renderer/MEMORY.md): current phase, next step,
 links to the architecture audit, roadmap and benchmarks. Read it before
 working on it and update it at the end of each session.
+
+Lighting, material response and color science work (energy split, sized
+lights, tone mapping, exposure, atmosphere) is tracked in
+[docs/rendering/](docs/rendering/IMPLEMENTATION_ROADMAP.md): research,
+validation, performance and roadmap. Validate changes with
+`misc/lighting_test_project` against the archived baseline.
 
 Everything the project learns (research, findings, decisions, improvement
 ideas, measurements) goes into the knowledge base in [kb/](kb/index.md), an

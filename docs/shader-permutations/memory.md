@@ -19,7 +19,7 @@ less compile stutter, same output. Read this first when resuming.
 | 2 | Pipeline hash map keyed by the full key (collision fix) | done |
 | 2 | Per-shader skipped variants: own depth of shared-shadow shaders; depth, MV and SEP color of alpha-only shaders | done |
 | 3 | Measure ubershader vs specialized pipeline cost (`FORWARD_PIPELINE_STATS`) | done |
-| 3 | Specialized-first compile scheduling for the first draw | proposal (see below) |
+| 3 | Specialized-first compile scheduling for the first draw | done (kb/project/deferred-pipeline-waits.md) |
 | 3 | Split the Forward+ variant groups by feature | done |
 | 4 | Validation: smoke, image compare, DDGI/PT, D3D12 | planned |
 
@@ -210,7 +210,13 @@ separate-specular and lightmap color variants (22 of 28).
 - D2: free each group's compiled bytes at the end of `_compile_version_end`:
   nothing reads them later (a new group or new code compiles or loads again).
 
-## Proposal: specialized-first scheduling (not implemented)
+## Specialized-first scheduling (done 2026-12-06)
+
+Implemented as deferred pipeline waits: see
+[kb/project/deferred-pipeline-waits.md](../../kb/project/deferred-pipeline-waits.md).
+Step 1 below became the opt-in setting
+`rendering/shader_compiler/low_priority_ubershaders`; step 2 is the
+default. The original proposal:
 
 `FORWARD_PIPELINE_STATS` (cold, Vulkan, 120 materials): 379 specialized
 pipelines took 113 s of driver CPU (0.30 s each), 329 ubershader pipelines
@@ -244,3 +250,7 @@ load (`mesh_generate_pipelines`), not in a frame. Decide with the user.
   per-shader skipped variants (Vulkan variants 762 -> 472, warm stall 0.72
   -> 0.65 s); ubershader vs specialized pipeline cost measured, scheduling
   change written up as a proposal.
+- 2026-11-27: smaller ubershader pipelines (instance data loaded once per
+  stage, DDGI probe capture as a pipeline constant): RTX 5070, `-Mv`,
+  ubershader driver CPU 545 -> 496 s, cold stall 48.4 -> 44.3 s
+  ([kb/project/ubershader-cold-compile.md](../../kb/project/ubershader-cold-compile.md)).

@@ -39,6 +39,8 @@
 #include "core/config/project_settings.h"
 #include "core/math/math_funcs_binary.h"
 #include "core/object/callable_mp.h"
+#include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
+#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -308,6 +310,7 @@ bool RenderForwardClustered::_gpu_instances_prepare_two_pass(GPUInstanceScenario
 		uint32_t needed;
 		uint32_t element_size;
 		bool indirect;
+		const char *name;
 	};
 	const uint32_t command_count = p_scenario.commands.size() / 5;
 	// Phase-1 and phase-2 lists share their capacity: grown together.
@@ -315,22 +318,23 @@ bool RenderForwardClustered::_gpu_instances_prepare_two_pass(GPUInstanceScenario
 	const uint32_t id_capacity = p_scenario.phase_id_capacity;
 	const uint32_t history_capacity = p_scenario.history_capacity;
 	const Grow grows[] = {
-		{ &p_scenario.history_buffer, &p_scenario.history_capacity, gpu_instance_slots.get_capacity(), sizeof(uint32_t), false },
-		{ &p_scenario.phase1_buffer, &p_scenario.phase1_capacity, p_scenario.member_count, sizeof(uint32_t), false },
+		{ &p_scenario.history_buffer, &p_scenario.history_capacity, gpu_instance_slots.get_capacity(), sizeof(uint32_t), false, "GPU Instances History" },
+		{ &p_scenario.phase1_buffer, &p_scenario.phase1_capacity, p_scenario.member_count, sizeof(uint32_t), false, "GPU Instances Phase 1" },
 	};
 	for (const Grow &grow : grows) {
-		if (*grow.capacity >= grow.needed && grow.buffer->is_valid()) {
+		if (gpu_buffer_fits(*grow.capacity, grow.needed, 64u) && grow.buffer->is_valid()) {
 			continue;
 		}
 		if (grow.buffer->is_valid()) {
 			rd->free_rid(*grow.buffer);
 		}
-		*grow.capacity = Math::next_power_of_2(MAX(grow.needed, 64u));
+		*grow.capacity = gpu_buffer_capacity(grow.needed, 64u);
 		*grow.buffer = rd->storage_buffer_create(*grow.capacity * grow.element_size);
 		if (grow.buffer->is_null()) {
 			*grow.capacity = 0;
 			return false;
 		}
+		rd->set_resource_name(*grow.buffer, grow.name);
 	}
 	if (p_scenario.history_capacity != history_capacity) {
 		// Grown empty: every slot counts as visible, so phase 1 draws it.
@@ -353,6 +357,10 @@ bool RenderForwardClustered::_gpu_instances_prepare_two_pass(GPUInstanceScenario
 			p_scenario.phase_id_capacity = 0;
 			return false;
 		}
+		rd->set_resource_name(p_scenario.phase1_commands_buffer, "GPU Instances Phase 1 Commands");
+		rd->set_resource_name(p_scenario.phase2_commands_buffer, "GPU Instances Phase 2 Commands");
+		rd->set_resource_name(p_scenario.phase1_ids_buffer, "GPU Instances Phase 1 IDs");
+		rd->set_resource_name(p_scenario.phase2_ids_buffer, "GPU Instances Phase 2 IDs");
 	}
 	// Zeroed on the GPU (a clear, not a copy); the camera run appends.
 	rd->buffer_clear(p_scenario.phase1_commands_buffer, 0, command_count * 5 * sizeof(uint32_t));
@@ -372,7 +380,7 @@ void RenderForwardClustered::_gpu_instances_free_scenario(GPUInstanceScenario *p
 	if (gpu_instances_view == p_scenario) {
 		gpu_instances_view = nullptr;
 	}
-	gpu_instances_free_buffers({ &p_scenario->members_buffer, &p_scenario->buckets_buffer, &p_scenario->commands_buffer, &p_scenario->lod_edges_buffer, &p_scenario->output_buffer, &p_scenario->ids_buffer, &p_scenario->command_primitives_buffer, &p_scenario->command_indices_buffer, &p_scenario->stats_buffer,
+	gpu_instances_free_buffers({ &p_scenario->members_buffer, &p_scenario->buckets_buffer, &p_scenario->commands_buffer, &p_scenario->lod_edges_buffer, &p_scenario->view_buffer, &p_scenario->ids_buffer, &p_scenario->command_primitives_buffer, &p_scenario->command_indices_buffer, &p_scenario->stats_buffer,
 		&p_scenario->visible_buffer, &p_scenario->occluded_commands_buffer, &p_scenario->occluded_ids_buffer, &p_scenario->occlusion_buffer, &p_scenario->history_buffer, &p_scenario->phase1_buffer,
 		&p_scenario->phase1_commands_buffer, &p_scenario->phase1_ids_buffer, &p_scenario->phase2_commands_buffer, &p_scenario->phase2_ids_buffer });
 	RD *rd = RD::get_singleton();
@@ -705,36 +713,35 @@ void RenderForwardClustered::_gpu_instances_rebuild(GPUInstanceScenario &p_scena
 		uint32_t minimum;
 		uint32_t element_size;
 		bool indirect;
+		const char *name;
 	};
 	const Grow grows[] = {
-		{ &p_scenario.members_buffer, &p_scenario.member_capacity, p_scenario.member_count, 64, GPU_INSTANCE_MEMBER_WORDS * sizeof(uint32_t), false },
-		{ &p_scenario.buckets_buffer, &p_scenario.bucket_capacity, p_scenario.buckets.size(), 16, sizeof(GPUInstanceBucketData), false },
-		{ &p_scenario.commands_buffer, &p_scenario.command_capacity, p_scenario.commands.size() / 5, 16, 5 * sizeof(uint32_t), true },
-		{ &p_scenario.lod_edges_buffer, &p_scenario.lod_edge_capacity, p_scenario.lod_edges.size(), 16, sizeof(float), false },
-		{ &p_scenario.ids_buffer, &p_scenario.id_capacity, id_count, 64, sizeof(uint32_t), false },
-		{ &p_scenario.command_primitives_buffer, &p_scenario.command_primitive_capacity, p_scenario.commands.size() / 5, 16, sizeof(uint32_t), false },
-		{ &p_scenario.command_indices_buffer, &p_scenario.command_index_capacity, p_scenario.command_indices.size(), 16, sizeof(uint32_t), false },
+		{ &p_scenario.members_buffer, &p_scenario.member_capacity, p_scenario.member_count, 64, GPU_INSTANCE_MEMBER_WORDS * sizeof(uint32_t), false, "GPU Instances Members" },
+		{ &p_scenario.buckets_buffer, &p_scenario.bucket_capacity, p_scenario.buckets.size(), 16, sizeof(GPUInstanceBucketData), false, "GPU Instances Buckets" },
+		{ &p_scenario.commands_buffer, &p_scenario.command_capacity, p_scenario.commands.size() / 5, 16, 5 * sizeof(uint32_t), true, "GPU Instances Commands" },
+		{ &p_scenario.lod_edges_buffer, &p_scenario.lod_edge_capacity, p_scenario.lod_edges.size(), 16, sizeof(float), false, "GPU Instances LOD Edges" },
+		{ &p_scenario.ids_buffer, &p_scenario.id_capacity, id_count, 64, sizeof(uint32_t), false, "GPU Instances IDs" },
+		{ &p_scenario.command_primitives_buffer, &p_scenario.command_primitive_capacity, p_scenario.commands.size() / 5, 16, sizeof(uint32_t), false, "GPU Instances Command Primitives" },
+		{ &p_scenario.command_indices_buffer, &p_scenario.command_index_capacity, p_scenario.command_indices.size(), 16, sizeof(uint32_t), false, "GPU Instances Command Indices" },
 	};
 	for (const Grow &grow : grows) {
-		if (*grow.capacity >= grow.needed && grow.buffer->is_valid()) {
+		if (gpu_buffer_fits(*grow.capacity, grow.needed, grow.minimum) && grow.buffer->is_valid()) {
 			continue;
 		}
 		if (grow.buffer->is_valid()) {
 			rd->free_rid(*grow.buffer);
 		}
-		*grow.capacity = Math::next_power_of_2(MAX(grow.needed, grow.minimum));
+		*grow.capacity = gpu_buffer_capacity(grow.needed, grow.minimum);
 		BitField<RD::StorageBufferUsage> usage = {};
 		if (grow.indirect) {
 			usage.set_flag(RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		}
 		*grow.buffer = rd->storage_buffer_create(*grow.capacity * grow.element_size, {}, usage);
-		if (grow.buffer == &p_scenario.members_buffer) {
-			// The instance data has one record per member.
-			if (p_scenario.output_buffer.is_valid()) {
-				rd->free_rid(p_scenario.output_buffer);
-			}
-			p_scenario.output_buffer = rd->storage_buffer_create(*grow.capacity * sizeof(SceneState::InstanceData));
-		}
+		rd->set_resource_name(*grow.buffer, grow.name);
+	}
+	if (p_scenario.view_buffer.is_null()) {
+		p_scenario.view_buffer = rd->storage_buffer_create(4 * sizeof(uint32_t));
+		rd->set_resource_name(p_scenario.view_buffer, "GPU Instances View");
 	}
 	if (p_scenario.member_count > 0) {
 		rd->buffer_update(p_scenario.members_buffer, 0, p_scenario.members.size() * sizeof(uint32_t), p_scenario.members.ptr());
@@ -847,7 +854,7 @@ bool RenderForwardClustered::_gpu_instances_begin_view(RenderDataRD *p_render_da
 		_gpu_instances_update_members(*scenario);
 	}
 	const uint64_t max_members = uint64_t(rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_X)) * 64;
-	if (scenario->member_count == 0 || scenario->member_count > max_members || scenario->members_buffer.is_null() || scenario->output_buffer.is_null() ||
+	if (scenario->member_count == 0 || scenario->member_count > max_members || scenario->members_buffer.is_null() || scenario->view_buffer.is_null() ||
 			scenario->buckets_buffer.is_null() || scenario->commands_buffer.is_null() || scenario->ids_buffer.is_null() || scenario->lod_edges_buffer.is_null() ||
 			scenario->command_primitives_buffer.is_null() || scenario->command_indices_buffer.is_null() || scenario->stats_buffer.is_null()) {
 		ERR_FAIL_COND_V_MSG(scenario->member_count > max_members, true, "Too many instance surfaces for the GPU instance path; they are not drawn.");
@@ -919,12 +926,13 @@ bool RenderForwardClustered::_gpu_instances_begin_view(RenderDataRD *p_render_da
 			}
 		}
 	}
-	if (scenario->visible_capacity < words || scenario->visible_buffer.is_null()) {
+	if (!gpu_buffer_fits(scenario->visible_capacity, words, 64u) || scenario->visible_buffer.is_null()) {
 		if (scenario->visible_buffer.is_valid()) {
 			rd->free_rid(scenario->visible_buffer);
 		}
-		scenario->visible_capacity = Math::next_power_of_2(MAX(words, 64u));
+		scenario->visible_capacity = gpu_buffer_capacity(words, 64u);
 		scenario->visible_buffer = rd->storage_buffer_create(scenario->visible_capacity * sizeof(uint32_t));
+		rd->set_resource_name(scenario->visible_buffer, "GPU Instances Visible");
 	}
 	rd->buffer_update(scenario->visible_buffer, 0, words * sizeof(uint32_t), bits.ptr());
 
@@ -942,6 +950,10 @@ bool RenderForwardClustered::_gpu_instances_begin_view(RenderDataRD *p_render_da
 			GLOBAL_GET_CACHED(bool, "rendering/geometry/gpu_instances/occlusion_two_pass") && _gpu_instances_prepare_two_pass(*scenario);
 	params.view_flags = (p_using_opaque_gi ? GPU_INSTANCE_VIEW_USE_GI_BUFFERS : 0) | (p_using_sdfgi ? GPU_INSTANCE_VIEW_USE_SDFGI : 0) | (scene->cam_orthogonal ? GPU_INSTANCE_VIEW_ORTHOGONAL : 0) |
 			(gpu_instances_view_motion ? GPU_INSTANCE_VIEW_MOTION : 0) | (scenario->two_pass ? GPU_INSTANCE_VIEW_TWO_PASS : 0);
+	// The flags the scene shader builds instance flags from (the shadow
+	// passes read none of them).
+	const uint32_t view_words[4] = { params.view_flags, 0, 0, 0 };
+	rd->buffer_update(scenario->view_buffer, 0, sizeof(view_words), view_words);
 	// The LOD inputs of _fill_render_list().
 	params.lod_threshold = scene->screen_mesh_lod_threshold;
 	const Vector3 lod_camera = scene->main_cam_transform.origin;
@@ -958,10 +970,14 @@ bool RenderForwardClustered::_gpu_instances_begin_view(RenderDataRD *p_render_da
 	gpu_instances_view_lod.motion = gpu_instances_view_motion;
 
 	const RID shader = gpu_instance_cull.shader.version_get_shader(gpu_instance_cull.version, 0);
-	const RID resources[10] = { gpu_instance_table.get_buffer(), scenario->members_buffer, scenario->buckets_buffer, scenario->commands_buffer, scenario->output_buffer, scenario->ids_buffer, scenario->lod_edges_buffer,
+	// Binding 4 (the instance data per member) is gone: Forward+ builds it (OD10).
+	const RID resources[10] = { gpu_instance_table.get_buffer(), scenario->members_buffer, scenario->buckets_buffer, scenario->commands_buffer, RID(), scenario->ids_buffer, scenario->lod_edges_buffer,
 		scenario->command_primitives_buffer, scenario->stats_buffer, scenario->visible_buffer };
 	LocalVector<RD::Uniform> uniforms;
 	for (uint32_t binding = 0; binding < 10; binding++) {
+		if (resources[binding].is_null()) {
+			continue;
+		}
 		RD::Uniform uniform;
 		uniform.binding = binding;
 		uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -1237,6 +1253,7 @@ bool RenderForwardClustered::_gpu_instances_shadow_pass(const RenderShadowData *
 	data.command_offset = pass * command_count;
 	data.ids_offset = pass * scenario->id_count;
 	data.visible_offset = pass * words;
+	data.receiver_grid = _shadow_receiver_grid(p_shadow_data, p_scene_data);
 	gpu_instances_shadow_batch.push_back(data);
 
 	// One element per bucket level in the pass's range that the cull can fill.
@@ -1287,7 +1304,7 @@ bool RenderForwardClustered::_gpu_instances_shadow_pass(const RenderShadowData *
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += draws;
 	}
 	r_pass.gpu_batch_pass = pass;
-	r_pass.gpu_instances = scenario->output_buffer;
+	r_pass.gpu_instances = GPUInstanceBindings{ scenario->members_buffer, scenario->buckets_buffer, scenario->view_buffer };
 
 	// Validation: what the pass drew against what the scene cull listed
 	// (read back by the flush, after the cull).
@@ -1311,7 +1328,195 @@ bool RenderForwardClustered::_gpu_instances_shadow_pass(const RenderShadowData *
 		gpu_instances_shadow_check_command_indices = scenario->command_indices;
 		gpu_instances_shadow_check_emitted_copy = emitted;
 		gpu_instances_shadow_check_batch_pass = pass;
+		// The check counts every caster the scene cull listed.
+		gpu_instances_shadow_batch[pass].receiver_grid = UINT32_MAX;
 	}
+	return true;
+}
+
+uint32_t RenderForwardClustered::_shadow_receiver_grid(const RenderShadowData *p_shadow_data, const RenderSceneDataRD &p_scene_data) {
+	if (!shadow_receivers.view_valid || !p_shadow_data || p_shadow_data->camera_receiver_far <= 0.0f || !GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/receiver_culling")) {
+		return UINT32_MAX;
+	}
+	// Adaptive: the masks cost about 0.02-0.04 ms at 1080p, about what
+	// drawing a million shadow triangles costs (RTX 5070; both scale with
+	// the GPU). When the last masks culled fewer (open terrain, a view from
+	// above, only a few casters in the cascades rendered every frame), the
+	// view goes without them for 30 frames, then tries again.
+	GPUInstanceViewInfo *info = gpu_instances_view_info.getptr(gpu_instances_view_key);
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (info) {
+		const bool useful = info->receivers_tested == 0 || info->receivers_culled_primitives >= (1u << 20);
+		if (!useful && info->receivers_frame != frame && frame - info->receivers_frame < 30) {
+			return UINT32_MAX;
+		}
+		info->receivers_frame = frame;
+	}
+	const Projection &light_projection = p_scene_data.view_projection[0];
+	if (!light_projection.is_orthogonal() || light_projection.columns[0][0] == 0.0 || light_projection.columns[1][1] == 0.0) {
+		return UINT32_MAX;
+	}
+	const Transform3D world_to_light = p_scene_data.cam_transform.affine_inverse();
+	const float half_grid = SHADOW_RECEIVER_GRID_SIZE * 0.5f;
+	const uint32_t index = shadow_receivers.grids.size() / SHADOW_RECEIVER_GRID_FLOATS;
+	shadow_receivers.grids.resize(shadow_receivers.grids.size() + SHADOW_RECEIVER_GRID_FLOATS);
+	float *grid = shadow_receivers.grids.ptr() + index * SHADOW_RECEIVER_GRID_FLOATS;
+	// Light camera xy to cells: the orthogonal projection to [-1, 1], then
+	// to [0, SHADOW_RECEIVER_GRID_SIZE].
+	grid[0] = light_projection.columns[0][0] * half_grid;
+	grid[1] = light_projection.columns[1][1] * half_grid;
+	grid[2] = (light_projection.columns[3][0] + 1.0) * half_grid;
+	grid[3] = (light_projection.columns[3][1] + 1.0) * half_grid;
+	for (int row = 0; row < 3; row++) {
+		grid[4 + row * 4 + 0] = world_to_light.basis.rows[row].x;
+		grid[4 + row * 4 + 1] = world_to_light.basis.rows[row].y;
+		grid[4 + row * 4 + 2] = world_to_light.basis.rows[row].z;
+		grid[4 + row * 4 + 3] = world_to_light.origin[row];
+	}
+	// The cascade's view depths as the camera's clip depth (reverse Z).
+	const Projection &camera = shadow_receivers.cam_projection;
+	const real_t z_near = camera.get_z_near();
+	auto clip_depth = [&camera](real_t p_distance) -> real_t {
+		const Vector4 clip = camera.xform(Vector4(0.0, 0.0, -p_distance, 1.0));
+		return clip.w != 0.0 ? clip.z / clip.w : 1.0;
+	};
+	grid[16] = CLAMP(clip_depth(MAX(real_t(p_shadow_data->camera_receiver_near), z_near)), real_t(0.0), real_t(1.0));
+	grid[17] = CLAMP(clip_depth(MAX(real_t(p_shadow_data->camera_receiver_far), z_near)), real_t(0.0), real_t(1.0));
+	// Dilation: one cell (32 texels of a 2048 cascade, more than any filter
+	// kernel and the normal offset reach), plus the soft shadow blocker
+	// search (as the scene cull widens the caster region for it).
+	const float cell_size = 2.0f / (float(light_projection.columns[0][0]) * SHADOW_RECEIVER_GRID_SIZE);
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	const RID base = light_storage->light_instance_get_base_light(p_shadow_data->light);
+	const float soft_angle = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SIZE);
+	const float soft_expand = soft_angle > 0.0f ? Math::tan(Math::deg_to_rad(soft_angle)) * float(p_scene_data.z_far) : 0.0f;
+	grid[18] = 1.0f + Math::ceil(soft_expand / MAX(Math::abs(cell_size), 1e-6f));
+	grid[19] = 2.0f * Math::abs(cell_size); // Caster depth margin (biases move the compared depths).
+	return index;
+}
+
+bool RenderForwardClustered::_build_shadow_receivers() {
+	RD *rd = RD::get_singleton();
+	const uint32_t count = shadow_receivers.grids.size() / SHADOW_RECEIVER_GRID_FLOATS;
+	const uint32_t needed = MAX(count, 1u); // The cull binds the buffers in every batch.
+	if (shadow_receivers.cells_capacity < needed || shadow_receivers.cells_buffer.is_null()) {
+		if (shadow_receivers.cells_buffer.is_valid()) {
+			rd->free_rid(shadow_receivers.cells_buffer);
+		}
+		shadow_receivers.cells_capacity = Math::next_power_of_2(needed);
+		shadow_receivers.cells_buffer = rd->storage_buffer_create(shadow_receivers.cells_capacity * SHADOW_RECEIVER_GRID_WORDS * sizeof(uint32_t));
+	}
+	if (shadow_receivers.grids_capacity < needed || shadow_receivers.grids_buffer.is_null()) {
+		if (shadow_receivers.grids_buffer.is_valid()) {
+			rd->free_rid(shadow_receivers.grids_buffer);
+		}
+		shadow_receivers.grids_capacity = Math::next_power_of_2(needed);
+		shadow_receivers.grids_buffer = rd->storage_buffer_create(16 * sizeof(float) + shadow_receivers.grids_capacity * SHADOW_RECEIVER_GRID_FLOATS * sizeof(float));
+	}
+	if (count == 0) {
+		return true;
+	}
+	if (count > SHADOW_RECEIVER_MAX_GRIDS || shadow_receivers.depth_texture.is_null()) {
+		return false;
+	}
+	if (shadow_receivers.version.is_null()) {
+		Vector<String> modes;
+		modes.push_back("");
+		modes.push_back("\n#define MODE_BOXES\n");
+		shadow_receivers.shader.initialize(modes);
+		shadow_receivers.version = shadow_receivers.shader.version_create();
+		for (uint32_t mode = 0; mode < 2; mode++) {
+			shadow_receivers.pipelines[mode] = rd->compute_pipeline_create(shadow_receivers.shader.version_get_shader(shadow_receivers.version, mode));
+		}
+	}
+	if (shadow_receivers.pipelines[0].is_null() || shadow_receivers.pipelines[1].is_null() || shadow_receivers.cells_buffer.is_null() || shadow_receivers.grids_buffer.is_null()) {
+		return false;
+	}
+
+	// Receivers missing from the depth pre-pass: the visible transparent
+	// instances. Too many of them: receivers along whole view rays instead.
+	LocalVector<float> &boxes = shadow_receivers.boxes;
+	boxes.clear();
+	bool full_rays = shadow_receivers.volumetric_fog;
+	const RenderList &alpha_list = render_list[RENDER_LIST_ALPHA];
+	const GeometryInstanceForwardClustered *last_owner = nullptr;
+	for (uint32_t i = 0; i < alpha_list.elements.size() && !full_rays; i++) {
+		const GeometryInstanceForwardClustered *owner = alpha_list.elements[i]->owner;
+		if (owner == last_owner) {
+			continue; // Its surfaces are often listed together.
+		}
+		last_owner = owner;
+		if (boxes.size() / 8 >= SHADOW_RECEIVER_MAX_BOXES) {
+			full_rays = true;
+			break;
+		}
+		const AABB &aabb = owner->transformed_aabb;
+		const Vector3 end = aabb.get_end();
+		const float box[8] = { float(aabb.position.x), float(aabb.position.y), float(aabb.position.z), 0.0f, float(end.x), float(end.y), float(end.z), 0.0f };
+		for (float value : box) {
+			boxes.push_back(value);
+		}
+	}
+	const uint32_t box_count = full_rays ? 0 : boxes.size() / 8;
+	if (box_count > 0 && (shadow_receivers.boxes_capacity < box_count || shadow_receivers.boxes_buffer.is_null())) {
+		if (shadow_receivers.boxes_buffer.is_valid()) {
+			rd->free_rid(shadow_receivers.boxes_buffer);
+		}
+		shadow_receivers.boxes_capacity = Math::next_power_of_2(box_count);
+		shadow_receivers.boxes_buffer = rd->storage_buffer_create(shadow_receivers.boxes_capacity * 8 * sizeof(float));
+		if (shadow_receivers.boxes_buffer.is_null()) {
+			return false;
+		}
+	}
+
+	const Projection clip_to_world = (shadow_receivers.cam_projection * Projection(shadow_receivers.cam_transform.affine_inverse())).inverse();
+	float header[16];
+	RendererRD::MaterialStorage::store_camera(clip_to_world, header);
+	rd->buffer_update(shadow_receivers.grids_buffer, 0, sizeof(header), header);
+	rd->buffer_update(shadow_receivers.grids_buffer, sizeof(header), count * SHADOW_RECEIVER_GRID_FLOATS * sizeof(float), shadow_receivers.grids.ptr());
+	rd->buffer_clear(shadow_receivers.cells_buffer, 0, count * SHADOW_RECEIVER_GRID_WORDS * sizeof(uint32_t));
+	if (box_count > 0) {
+		rd->buffer_update(shadow_receivers.boxes_buffer, 0, box_count * 8 * sizeof(float), boxes.ptr());
+	}
+
+	// Blocks of 4 x 4 pixels: 480 x 270 at 1080p.
+	const Size2i size = shadow_receivers.size;
+	const int32_t level = 2;
+	const Size2i tiles((size.width + (1 << level) - 1) >> level, (size.height + (1 << level) - 1) >> level);
+	const int32_t push[8] = { tiles.width, tiles.height, size.width, size.height, level, int32_t(count), full_rays ? 1 : 0, int32_t(box_count) };
+
+	// Direct timestamps (not RENDER_TIMESTAMP): benches read them without the profiler.
+	rd->capture_timestamp("Shadow Receivers");
+	RD::ComputeListID compute_list = rd->compute_list_begin();
+	{
+		const RID shader = shadow_receivers.shader.version_get_shader(shadow_receivers.version, 0);
+		LocalVector<RD::Uniform> uniforms;
+		RD::Uniform depth;
+		depth.binding = 0;
+		depth.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+		depth.append_id(RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+		depth.append_id(shadow_receivers.depth_texture);
+		uniforms.push_back(depth);
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, shadow_receivers.grids_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, shadow_receivers.cells_buffer));
+		rd->compute_list_bind_compute_pipeline(compute_list, shadow_receivers.pipelines[0]);
+		rd->compute_list_bind_uniform_set(compute_list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
+		rd->compute_list_dispatch(compute_list, (tiles.width + 7) / 8, (tiles.height + 7) / 8, 1);
+	}
+	if (box_count > 0) {
+		const RID shader = shadow_receivers.shader.version_get_shader(shadow_receivers.version, 1);
+		LocalVector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, shadow_receivers.grids_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, shadow_receivers.cells_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, shadow_receivers.boxes_buffer));
+		rd->compute_list_bind_compute_pipeline(compute_list, shadow_receivers.pipelines[1]);
+		rd->compute_list_bind_uniform_set(compute_list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
+		rd->compute_list_dispatch(compute_list, (box_count + 63) / 64, count, 1);
+	}
+	rd->compute_list_end();
+	rd->capture_timestamp("Shadow Receivers End");
 	return true;
 }
 
@@ -1325,6 +1530,7 @@ void RenderForwardClustered::_gpu_instances_shadow_flush() {
 		// Nothing listed, or the batch's scenario is not the current view's
 		// any more: its passes keep no GPU path buffers and draw no casters.
 		gpu_instances_shadow_batch.clear();
+		shadow_receivers.grids.clear();
 		if (check_pass != UINT32_MAX) {
 			gpu_instances_shadow_check_pending = false;
 		}
@@ -1341,12 +1547,13 @@ void RenderForwardClustered::_gpu_instances_shadow_flush() {
 		uint32_t minimum;
 		uint32_t element_size;
 		bool indirect;
+		const char *name;
 	};
 	const Grow grows[] = {
-		{ &batch.commands, &batch.command_capacity, passes * (command_words / 5), 16, 5 * sizeof(uint32_t), true },
-		{ &batch.ids, &batch.id_capacity, passes * scenario->id_count, 64, sizeof(uint32_t), false },
-		{ &batch.visible, &batch.visible_capacity, passes * words, 64, sizeof(uint32_t), false },
-		{ &batch.passes, &batch.pass_capacity, passes, 8, sizeof(GPUInstanceShadowPassData), false },
+		{ &batch.commands, &batch.command_capacity, passes * (command_words / 5), 16, 5 * sizeof(uint32_t), true, "GPU Instances Shadow Commands" },
+		{ &batch.ids, &batch.id_capacity, passes * scenario->id_count, 64, sizeof(uint32_t), false, "GPU Instances Shadow IDs" },
+		{ &batch.visible, &batch.visible_capacity, passes * words, 64, sizeof(uint32_t), false, "GPU Instances Shadow Visible" },
+		{ &batch.passes, &batch.pass_capacity, passes, 8, sizeof(GPUInstanceShadowPassData), false, "GPU Instances Shadow Passes" },
 	};
 	for (const Grow &grow : grows) {
 		if (*grow.capacity >= grow.needed && grow.buffer->is_valid()) {
@@ -1355,16 +1562,26 @@ void RenderForwardClustered::_gpu_instances_shadow_flush() {
 		if (grow.buffer->is_valid()) {
 			rd->free_rid(*grow.buffer);
 		}
-		*grow.capacity = Math::next_power_of_2(MAX(grow.needed, grow.minimum));
+		*grow.capacity = gpu_buffer_capacity(grow.needed, grow.minimum);
 		BitField<RD::StorageBufferUsage> usage = {};
 		if (grow.indirect) {
 			usage.set_flag(RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		}
 		*grow.buffer = rd->storage_buffer_create(*grow.capacity * grow.element_size, {}, usage);
+		rd->set_resource_name(*grow.buffer, grow.name);
 	}
 	if (batch.stats.is_null()) {
 		batch.stats = rd->storage_buffer_create(4 * sizeof(uint32_t));
 	}
+
+	// Receiver masks of the directional cascades (before the passes' data
+	// goes up: without masks no pass may read one).
+	if (!_build_shadow_receivers()) {
+		for (GPUInstanceShadowPassData &data : gpu_instances_shadow_batch) {
+			data.receiver_grid = UINT32_MAX;
+		}
+	}
+	shadow_receivers.grids.clear();
 
 	// Every pass starts from zeroed commands, cleared on the GPU; the cull
 	// writes the index count of each command it fills.
@@ -1387,6 +1604,8 @@ void RenderForwardClustered::_gpu_instances_shadow_flush() {
 		uniform.append_id(resources[binding]);
 		uniforms.push_back(uniform);
 	}
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 11, shadow_receivers.cells_buffer));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 12, shadow_receivers.grids_buffer));
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, scenario->command_indices_buffer));
 	GPUInstanceCullParams params = {};
 	params.member_count = scenario->member_count;
@@ -1404,7 +1623,7 @@ void RenderForwardClustered::_gpu_instances_shadow_flush() {
 	rd->compute_list_end();
 	RENDER_TIMESTAMP("GPU Instances Shadow Cull End");
 	if (gpu_instances_view_key != 0) {
-		rd->buffer_get_data_async(batch.stats, callable_mp_static(&RenderForwardClustered::_gpu_instances_shadow_stats_received).bind(gpu_instances_view_key, RSG::rasterizer->get_frame_number()), 0, 2 * sizeof(uint32_t));
+		rd->buffer_get_data_async(batch.stats, callable_mp_static(&RenderForwardClustered::_gpu_instances_shadow_stats_received).bind(gpu_instances_view_key, RSG::rasterizer->get_frame_number()), 0, 4 * sizeof(uint32_t));
 	}
 	if (check_pass < passes) {
 		rd->buffer_get_data_async(batch.commands, callable_mp_static(&RenderForwardClustered::_gpu_instances_shadow_check_received), check_pass * command_words * sizeof(uint32_t), command_words * sizeof(uint32_t));
@@ -1474,6 +1693,10 @@ void RenderForwardClustered::_gpu_instances_shadow_stats_received(const Vector<u
 		}
 		info->shadow_objects += words[0];
 		info->shadow_primitives += words[1];
+		if (p_data.size() >= int(4 * sizeof(uint32_t)) && words[2] > 0) {
+			info->receivers_tested = words[2];
+			info->receivers_culled_primitives = words[3];
+		}
 	}
 }
 
