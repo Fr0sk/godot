@@ -1,5 +1,5 @@
-short_name = "godot"
-name = "Godot Engine"
+short_name = "ledge"
+name = "Ledge"
 major = 4
 minor = 8
 patch = 0
