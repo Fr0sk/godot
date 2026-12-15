@@ -1,0 +1,151 @@
+#!/usr/bin/env python
+from misc.utility.scons_hints import *
+
+import os
+
+Import("env")
+Import("env_modules")
+
+# Module files.
+env_ledge_branding = env_modules.Clone()
+env_ledge_branding.add_source_files(env.modules_sources, "*.cpp")
+
+# --- Ledge branding, without editing upstream Godot files ---------------------
+# Places in the upstream build that say "godot":
+#
+# - The literal binary target "#bin/godot" in each platform SCsub.
+# - The version strings baked into core/version_generated.gen.h from version.py.
+# - The splash and app icon generated from main/splash.png and main/app_icon.png.
+# - The Windows exe icon, referenced by platform/windows/godot_res*.rc.
+#
+# This module is processed after core/ but before main/ and platform/<os>/SCsub,
+# so it adjusts all of them here instead of forking those files. Artwork lives in
+# assets/; a missing file simply leaves that part of the stock branding alone.
+
+BINARY_NAME = "ledge"
+ENGINE_NAME = "Ledge"
+
+ASSETS_DIR = env.Dir("#modules/ledge_branding/assets").abspath
+
+
+def _asset(name):
+    path = os.path.join(ASSETS_DIR, name)
+    return path if os.path.isfile(path) else None
+
+
+# --- Binary name --------------------------------------------------------------
+
+
+def _rename(name):
+    return name.replace("#bin/godot", "#bin/" + BINARY_NAME)
+
+
+# add_program / add_library / add_shared_library are class attributes of the
+# SCons environment (SConstruct binds them from methods.py), so replacing them
+# on the class covers every environment clone, including the Windows console
+# wrapper's env_wrap.
+def _add_program(env, name, sources, **args):
+    program = env.Program(_rename(name), _brand_windows_res(env, sources), **args)
+    env.NoCache(program)
+    return program
+
+
+def _add_library(env, name, sources, **args):
+    library = env.Library(_rename(name), sources, **args)
+    env.NoCache(library)
+    return library
+
+
+def _add_shared_library(env, name, sources, **args):
+    library = env.SharedLibrary(_rename(name), sources, **args)
+    env.NoCache(library)
+    return library
+
+
+# --- Windows exe icon ---------------------------------------------------------
+
+
+def _branded_rc(env, wrap):
+    """Rewrite platform/windows/godot_res*.rc to point at our .ico files."""
+    if env.editor_build:
+        base = "godot_res_wrap" if wrap else "godot_res"
+    else:
+        base = "godot_res_wrap_template" if wrap else "godot_res_template"
+
+    with open(os.path.join(env.Dir("#").abspath, "platform", "windows", base + ".rc"), encoding="utf-8") as file:
+        text = file.read()
+
+    icon = _asset("icon.ico")
+    console_icon = (_asset("console_icon.ico") if wrap else None) or icon
+    for stock, replacement in (
+        ("platform/windows/godot.ico", icon),
+        ("platform/windows/godot_console.ico", console_icon),
+    ):
+        text = text.replace(stock, replacement.replace("\\", "/"))
+
+    out_dir = os.path.join(env.Dir("#").abspath, "bin", "obj", "ledge_branding")
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, base + ".rc")
+    if not os.path.isfile(out) or open(out, encoding="utf-8").read() != text:
+        with open(out, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+    return out
+
+
+def _brand_windows_res(env, sources):
+    """Replace the platform's resource object with one built from our .rc."""
+    if env["platform"] != "windows" or not _asset("icon.ico"):
+        return sources
+
+    branded = []
+    for source in env.Flatten([sources]):
+        basename = os.path.basename(str(source))
+        if not basename.startswith("godot_res"):
+            branded.append(source)
+            continue
+
+        wrap = "res_wrap" in basename
+        res = env.RES(("ledge_res_wrap" if wrap else "ledge_res") + env["OBJSUFFIX"], _branded_rc(env, wrap))
+        env.Depends(res, "#core/version_generated.gen.h")
+        branded.append(res)
+    return branded
+
+
+env.__class__.add_program = _add_program
+env.__class__.add_library = _add_library
+env.__class__.add_shared_library = _add_shared_library
+
+# --- Version strings ----------------------------------------------------------
+# The version header is generated from the dict core/SCsub hands to
+# core_builders.version_info_builder. Overwrite the two strings in that dict
+# before the generator runs.
+for _source in env.File("#core/version_generated.gen.h").sources:
+    _version_info = _source.read()
+    if isinstance(_version_info, dict) and "name" in _version_info:
+        _version_info["name"] = ENGINE_NAME
+        _version_info["short_name"] = BINARY_NAME
+
+# --- Splash and app icon ------------------------------------------------------
+# main/SCsub feeds these fixed PNGs to its builders. Swap in ours when present.
+_IMAGE_TARGETS = {
+    "#main/splash.gen.h": "splash.png",
+    "#main/splash_editor.gen.h": "splash_editor.png",
+    "#main/app_icon.gen.h": "app_icon.png",
+}
+
+_original_command_no_cache = env.__class__.CommandNoCache
+
+
+def _command_no_cache(env, target, sources, command, **args):
+    asset = _asset(_IMAGE_TARGETS[str(target)]) if str(target) in _IMAGE_TARGETS else None
+    if asset:
+        sources = asset
+    return _original_command_no_cache(env, target, sources, command, **args)
+
+
+env.__class__.CommandNoCache = _command_no_cache
+
+# main/SCsub only builds the editor splash when the option is off, so turn it on
+# only when there is artwork to show.
+if env.editor_build and _asset("splash_editor.png"):
+    env["no_editor_splash"] = False
