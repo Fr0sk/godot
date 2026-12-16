@@ -349,6 +349,19 @@
 /modules/webxr/**/SCsub                       @godotengine/xr @godotengine/buildsystem
 /modules/webxr/doc_classes/                   @godotengine/xr @godotengine/documentation
 
+## Ledge
+
+/modules/ledge_branding/                      @Fr0sk
+/modules/ledge_branding/**/*.py               @Fr0sk @godotengine/buildsystem
+/modules/ledge_branding/**/SCsub              @Fr0sk @godotengine/buildsystem
+/modules/ledge_component_system/              @Fr0sk
+/modules/ledge_component_system/**/*.py       @Fr0sk @godotengine/buildsystem
+/modules/ledge_component_system/**/SCsub      @Fr0sk @godotengine/buildsystem
+/modules/ledge_component_system/doc_classes/  @Fr0sk @godotengine/documentation
+/modules/ledge_gdscript_patch/                @Fr0sk
+/modules/ledge_gdscript_patch/**/*.py         @Fr0sk @godotengine/buildsystem
+/modules/ledge_gdscript_patch/**/SCsub        @Fr0sk @godotengine/buildsystem
+
 ## Misc
 /modules/*.py                                 @godotengine/buildsystem
 /modules/register_module_types.*              @godotengine/buildsystem
