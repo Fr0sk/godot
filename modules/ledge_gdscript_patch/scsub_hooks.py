@@ -8,13 +8,14 @@ read; the generated copies live under bin/obj.
 """
 
 import os
+from typing import Any
 
 import patcher
 
 GENERATED_DIR = "bin/obj/modules/ledge_gdscript_patch"
 
 _installed = False
-_generated = {}
+_generated: dict[str, Any] = {}
 
 
 def install(env):

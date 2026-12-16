@@ -64,9 +64,11 @@ def patch_analyzer(text, path):
         "GDScriptAnalyzer::reduce_call",
     )
 
-    patched = text[: anchor.start()] + (
-        "ledge_gdscript_patch::type_static_call(p_call, base_type, return_type); " + anchor.group(0)
-    ) + text[anchor.end() :]
+    patched = (
+        text[: anchor.start()]
+        + ("ledge_gdscript_patch::type_static_call(p_call, base_type, return_type); " + anchor.group(0))
+        + text[anchor.end() :]
+    )
     patched = _insert_before_function(patched, start, "modules/ledge_gdscript_patch/analyzer_hook.h", path)
     return patched
 
@@ -81,14 +83,42 @@ def patch_gdscript(text, path):
         "GDScript::callp",
     )
 
-    patched = text[: anchor.start()] + (
-        "return ledge_gdscript_patch::call_native_static(this, native, p_method, p_args, p_argcount, r_error);"
-    ) + text[anchor.end() :]
+    patched = (
+        text[: anchor.start()]
+        + ("return ledge_gdscript_patch::call_native_static(this, native, p_method, p_args, p_argcount, r_error);")
+        + text[anchor.end() :]
+    )
     patched = _insert_before_function(patched, start, "modules/ledge_gdscript_patch/callp_hook.h", path)
+    return patched
+
+
+def patch_editor(text, path):
+    """Uses the analyzed call type for chained completion in _guess_expression_type()."""
+    function = _find_unique(text, r"static\s+bool\s+_guess_expression_type\s*\(", "(_guess_expression_type definition)")
+    anchor = _find_unique(
+        text,
+        r"const\s+GDScriptParser::CallNode\s*\*call\s*=\s*static_cast<const\s+GDScriptParser::CallNode\s*\*>\(p_expression\);",
+        "(_guess_expression_type call anchor)",
+    )
+    if anchor.start() < function.start():
+        raise PatchError("_guess_expression_type: the anchor now sits before the function definition.")
+
+    line_start = text.rfind("\n", 0, anchor.start()) + 1
+    indent = text[line_start : anchor.start()]
+    injected = (
+        anchor.group(0)
+        + "\n"
+        + indent
+        + "if (ledge_gdscript_patch::completion_type_for_call(call, r_type.type)) { found = true; break; }"
+    )
+
+    patched = text[: anchor.start()] + injected + text[anchor.end() :]
+    patched = _insert_before_function(patched, function.start(), "modules/ledge_gdscript_patch/completion_hook.h", path)
     return patched
 
 
 PATCHES = {
     "modules/gdscript/gdscript_analyzer.cpp": ("gdscript_analyzer.patched.cpp", patch_analyzer),
     "modules/gdscript/gdscript.cpp": ("gdscript.patched.cpp", patch_gdscript),
+    "modules/gdscript/gdscript_editor.cpp": ("gdscript_editor.patched.cpp", patch_editor),
 }
