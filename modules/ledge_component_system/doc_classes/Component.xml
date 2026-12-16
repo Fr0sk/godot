@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="Component" inherits="Node" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Base class for a Ledge component.
+	</brief_description>
+	<description>
+		Base class for a Ledge component. A component is a node that holds one slice of behavior for its parent node, the entity, and registers itself in that parent's metadata while it is in the tree, so lookups are a metadata hash lookup instead of a child scan.
+
+		Components are written in GDScript:
+
+		[codeblock]
+		class_name CustomComponent
+		extends Component
+		[/codeblock]
+
+		and looked up by class:
+
+		[codeblock]
+		var custom := CustomComponent.get_from(entity)
+		var all := CustomComponent.get_all_from(entity)
+		[/codeblock]
+
+		A node can hold any number of components of the same class. Lookups return them in registration order (the order their [code]_enter_tree()[/code] ran); the singular forms return the first one, or [code]null[/code] when there is none.
+
+		[method get_from] and [method get_all_from] need the [code]ledge_gdscript_patch[/code] module, which types [method get_from] as the class it is called on. Without it those methods do not exist and [method find]/[method find_all] take the class explicitly.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="find" qualifiers="static">
+			<return type="Variant" />
+			<param index="0" name="node" type="Node" />
+			<param index="1" name="component_class" type="Variant" />
+			<description>
+				Returns the first component of [param component_class] attached to [param node], or [code]null[/code] if there is none. [param component_class] is the component class, either as a class value ([code]CustomComponent[/code]) or as its name ([code]&amp;"CustomComponent"[/code]).
+			</description>
+		</method>
+		<method name="find_all" qualifiers="static">
+			<return type="Array" />
+			<param index="0" name="node" type="Node" />
+			<param index="1" name="component_class" type="Variant" />
+			<description>
+				Returns every component of [param component_class] attached to [param node], in registration order. The array is empty when there is none. When [param component_class] is a script class, the returned array is typed ([code]Array[CustomComponent][/code]).
+			</description>
+		</method>
+		<method name="get_all_from" qualifiers="static">
+			<return type="Array" />
+			<param index="0" name="node" type="Node" />
+			<description>
+				Returns every component of the calling class attached to [param node], in registration order, as a typed array ([code]Array[CustomComponent][/code]). Call it on a component class, e.g. [code]CustomComponent.get_all_from(node)[/code].
+			</description>
+		</method>
+		<method name="get_component_owner" qualifiers="const">
+			<return type="Node" />
+			<description>
+				Returns the parent node this component is registered on, or [code]null[/code] when it is not registered.
+			</description>
+		</method>
+		<method name="get_component_type" qualifiers="const">
+			<return type="StringName" />
+			<description>
+				Returns the component class name it registers under, e.g. [code]CustomComponent[/code].
+			</description>
+		</method>
+		<method name="get_from" qualifiers="static">
+			<return type="Variant" />
+			<param index="0" name="node" type="Node" />
+			<description>
+				Returns the first component of the calling class attached to [param node], or [code]null[/code] if there is none. Call it on a component class, e.g. [code]CustomComponent.get_from(node)[/code]; the result is typed as that class.
+			</description>
+		</method>
+		<method name="is_registered" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if this component is registered on a parent node.
+			</description>
+		</method>
+	</methods>
+</class>
