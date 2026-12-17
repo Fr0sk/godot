@@ -11,6 +11,10 @@ binary target is created):
   environment class so the platform SCsubs' `#bin/godot` target becomes
   `#bin/ledge`. This covers Windows, Linux and macOS, including the Windows
   GUI/console pair.
+- Each program also gets a compatibility hardlink under the stock name
+  (`bin/godot.<os>.<target>.<arch>`) when the `CI` environment variable is set,
+  because upstream scripts and CI workflows invoke that path. Local builds only
+  produce the `ledge` name; the action gets the `godot` alias it expects.
 - The version dict that `core_builders.version_info_builder` turns into
   `core/version_generated.gen.h` is edited in place, so the version banner,
   window title, `Engine.get_version_info()` and crash reports say `Ledge`.

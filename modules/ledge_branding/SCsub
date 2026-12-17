@@ -2,6 +2,7 @@
 from misc.utility.scons_hints import *
 
 import os
+import shutil
 
 Import("env")
 Import("env_modules")
@@ -47,7 +48,39 @@ def _rename(name):
 def _add_program(env, name, sources, **args):
     program = env.Program(_rename(name), _brand_windows_res(env, sources), **args)
     env.NoCache(program)
+    # CI (GitHub Actions sets CI=true) still invokes bin/godot...; keep that name
+    # there only, so local builds stay free of it.
+    if os.environ.get("CI"):
+        _add_legacy_name(env, program)
     return program
+
+
+def _link_or_copy(target, source, env):
+    """Hardlink the legacy name when the filesystem allows it, copy otherwise."""
+    destination = str(target[0])
+    origin = str(source[0])
+    try:
+        if os.path.exists(destination):
+            os.remove(destination)
+        os.link(os.path.abspath(origin), os.path.abspath(destination))
+    except OSError:
+        shutil.copyfile(origin, destination)
+
+
+def _add_legacy_name(env, program):
+    """Also produce the stock godot... name.
+
+    Upstream scripts, CI workflows and docs call in/godot.<os>..., so the
+    branded binary is accompanied by a hardlink under that name. Nothing upstream
+    has to know about the rename.
+    """
+    target = program[0]
+    name = os.path.basename(str(target))
+    if not name.startswith(BINARY_NAME):
+        return
+    legacy = target.dir.File("godot" + name[len(BINARY_NAME) :])
+    env.Command(legacy, target, env.Action(_link_or_copy, "Linking legacy name"))
+    env.Default(legacy)
 
 
 def _add_library(env, name, sources, **args):
