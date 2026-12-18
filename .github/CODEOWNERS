@@ -351,9 +351,6 @@
 
 ## Ledge
 
-/modules/ledge_branding/                      @Fr0sk
-/modules/ledge_branding/**/*.py               @Fr0sk @godotengine/buildsystem
-/modules/ledge_branding/**/SCsub              @Fr0sk @godotengine/buildsystem
 /modules/ledge_component_system/              @Fr0sk
 /modules/ledge_component_system/**/*.py       @Fr0sk @godotengine/buildsystem
 /modules/ledge_component_system/**/SCsub      @Fr0sk @godotengine/buildsystem
